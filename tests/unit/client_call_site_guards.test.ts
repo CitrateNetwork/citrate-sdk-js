@@ -157,7 +157,7 @@ describe('batchInference with encryption requested', () => {
 
 describe('inference output decryption at the call site', () => {
   test('an output envelope carrying a raw key is refused, not returned as output', async () => {
-    const c = new CitrateClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY });
+    const c = new CitrateClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, expectedGenesisHash: null });
     const cm = new CryptoManager();
     const key = cm.generateRandomBytes(32);
     const enc = await cm.encryptAES(cm.stringToBytes(JSON.stringify({ result: 'injected' })), key);
