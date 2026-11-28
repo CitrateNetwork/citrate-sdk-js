@@ -30,6 +30,7 @@ import {
 } from '../utils/validation';
 import { PRECOMPILE_ADDRESSES, SDK_VERSION } from '../utils/constants';
 import { enforceTransportSecurity } from '../utils/transport';
+import { assertGenesis, resolveExpectedGenesis } from '../utils/network';
 
 // SJS-B-003 (mirrors Python SPY-B-006): receipt log topics are keccak256 of the
 // event signature, NOT the ASCII hex of the event name. The pre-fix matcher
@@ -41,6 +42,8 @@ import { enforceTransportSecurity } from '../utils/transport';
 // fixture derives its topic from the same constant so the two cannot drift.
 export const MODEL_DEPLOYED_EVENT_SIGNATURE = 'ModelDeployed(bytes32,address)';
 export const INFERENCE_COMPLETE_EVENT_SIGNATURE = 'InferenceComplete(bytes32,bytes)';
+/** How long `deployContract` waits for the creation receipt unless `receiptTimeoutMs` is given. */
+export const DEFAULT_DEPLOY_RECEIPT_TIMEOUT_MS = 120_000;
 
 export interface CitrateClientConfig {
   /**
@@ -70,6 +73,13 @@ export interface CitrateClientConfig {
    * trusted internal network without TLS.
    */
   allowInsecureHttp?: boolean;
+  /**
+   * Block-0 hash the RPC must report before the client sends a transaction. Defaults to the
+   * genesis of the vendored address book (`EXPECTED_GENESIS_HASH`, r1007 today): r1005, r1006 and r1007
+   * share chain id 40204, so the chain id alone cannot tell them apart. Pass another hash for
+   * a different network, or `null` to skip the check (a local dev chain).
+   */
+  expectedGenesisHash?: string | null;
 }
 
 export class CitrateClient {
@@ -92,6 +102,12 @@ export class CitrateClient {
   private readonly ipfsApiUrl: string | undefined;
   /** SJS-B / SPY-B-009 — opt-in to remote plaintext endpoints. */
   private readonly allowInsecureHttp: boolean;
+  /** Block-0 hash the RPC must report; null = no check. */
+  private readonly expectedGenesis: string | null;
+  /** Per-endpoint limit for the block-0 read (the configured request timeout). */
+  private readonly timeoutMs: number;
+  /** In-flight or successful network check (cleared on failure so a later call retries). */
+  private networkCheck: Promise<void> | null = null;
 
   constructor(config: CitrateClientConfig) {
     this.rpcUrls = Array.isArray(config.rpcUrl)
@@ -112,6 +128,8 @@ export class CitrateClient {
       throw new ValidationError('CitrateClient: invalid private key format');
     }
     this.allowInsecureHttp = config.allowInsecureHttp ?? false;
+    this.expectedGenesis = resolveExpectedGenesis(config.expectedGenesisHash);
+    this.timeoutMs = config.timeout || 30000;
     // SJS-B / SPY-B-009: fail closed on a remote plaintext RPC endpoint before
     // any provider is built. Loopback passes; the caller opts in for internal
     // TLS-less networks via allowInsecureHttp.
@@ -147,7 +165,7 @@ export class CitrateClient {
       ...config.headers,
     };
     this.axiosPool = this.rpcUrls.map((url) =>
-      axios.create({ baseURL: url, timeout: config.timeout || 30000, headers }),
+      axios.create({ baseURL: url, timeout: this.timeoutMs, headers }),
     );
     this.axios = this.axiosPool[0] as AxiosInstance;
 
@@ -195,6 +213,25 @@ export class CitrateClient {
     }
   }
 
+  /**
+   * Check that the RPC's block 0 is the expected genesis (see `expectedGenesisHash`). With
+   * several RPC URLs every endpoint is checked, because a transaction is broadcast to all of
+   * them. Runs once per client; a failure is not cached. Called automatically before every
+   * transaction this client sends. Throws `WrongNetworkError` on another network, or when an
+   * endpoint cannot return block 0 within the configured `timeout`.
+   */
+  async verifyNetwork(): Promise<void> {
+    const expected = this.expectedGenesis;
+    if (expected === null) return;
+    if (!this.networkCheck) {
+      this.networkCheck = assertGenesis(this.provider, expected, { timeoutMs: this.timeoutMs }).catch((err: unknown) => {
+        this.networkCheck = null;
+        throw err;
+      });
+    }
+    return this.networkCheck;
+  }
+
   // Connection methods
   async getChainId(): Promise<number> {
     const network = await this.provider.getNetwork();
@@ -219,6 +256,63 @@ export class CitrateClient {
 
   getAddress(): string | undefined {
     return this.wallet?.address;
+  }
+
+  /**
+   * Deploy an EVM contract: sign and send a creation transaction with this client's wallet,
+   * after the same genesis check every transaction gets, and wait for the receipt.
+   * `data` is the creation code with the ABI-encoded constructor arguments appended.
+   * The receipt wait is bounded by `receiptTimeoutMs` (default
+   * `DEFAULT_DEPLOY_RECEIPT_TIMEOUT_MS`, 120 s); past it the call throws `DEPLOY_TIMEOUT` with the
+   * tx hash (the transaction may still be mined later). A reverted creation (status-0 receipt,
+   * which ethers reports as `CALL_EXCEPTION`) throws `DEPLOY_FAILED` with the tx hash and block.
+   * Data source: `eth_sendRawTransaction` / `eth_getTransactionReceipt` on the configured RPC.
+   * Used by `deployAndVerify`.
+   */
+  async deployContract(params: { data: string; value?: bigint; gasLimit?: bigint; receiptTimeoutMs?: number }): Promise<{
+    address: string;
+    txHash: string;
+    blockNumber: number;
+  }> {
+    if (!this.wallet) {
+      throw new CitrateError('Wallet required for contract deployment (pass privateKey)');
+    }
+    if (!/^0x[0-9a-fA-F]*$/.test(params.data) || params.data.length <= 2) {
+      throw new ValidationError('deployContract: data must be non-empty 0x-prefixed hex');
+    }
+    await this.verifyNetwork();
+    const tx = await this.wallet.sendTransaction({
+      data: params.data,
+      ...(params.value !== undefined ? { value: params.value } : {}),
+      ...(params.gasLimit !== undefined ? { gasLimit: params.gasLimit } : {}),
+    });
+    const timeoutMs = params.receiptTimeoutMs ?? DEFAULT_DEPLOY_RECEIPT_TIMEOUT_MS;
+    let receipt: Awaited<ReturnType<typeof tx.wait>>;
+    try {
+      receipt = await tx.wait(1, timeoutMs);
+    } catch (e) {
+      if (ethers.isError(e, 'TIMEOUT')) {
+        throw new CitrateError(`No receipt for contract creation within ${timeoutMs} ms (tx ${tx.hash})`, 'DEPLOY_TIMEOUT', {
+          txHash: tx.hash,
+          timeoutMs,
+        });
+      }
+      // ethers 6 wait() throws CALL_EXCEPTION, carrying the receipt, when the receipt has status 0.
+      if (ethers.isError(e, 'CALL_EXCEPTION') && e.receipt) {
+        throw new CitrateError(`Contract creation reverted (tx ${tx.hash})`, 'DEPLOY_FAILED', {
+          txHash: tx.hash,
+          blockNumber: e.receipt.blockNumber,
+        });
+      }
+      throw e;
+    }
+    if (!receipt || receipt.status !== 1) {
+      throw new CitrateError(`Contract creation failed (tx ${tx.hash})`, 'DEPLOY_FAILED', { txHash: tx.hash });
+    }
+    if (!receipt.contractAddress) {
+      throw new CitrateError(`Receipt has no contractAddress (tx ${tx.hash})`, 'DEPLOY_FAILED', { txHash: tx.hash });
+    }
+    return { address: receipt.contractAddress, txHash: tx.hash, blockNumber: receipt.blockNumber };
   }
 
   // Model deployment
@@ -287,6 +381,9 @@ export class CitrateClient {
     assertNoKeyShareMaterial(txData);
     const wire = JSON.stringify(txData);
     assertPayloadHasNoKeyShareMaterial(wire);
+
+    // Refuse another network (same chain id, different genesis) before anything is sent.
+    await this.verifyNetwork();
 
     // Deploy to blockchain — canonical INFERENCE_DEPLOY precompile from
     // constants (audit -004: no hardcoded address literals in the client).
@@ -358,6 +455,8 @@ export class CitrateClient {
 
     // Execute inference — canonical INFERENCE_RUN precompile from
     // constants (audit -004: no hardcoded address literals in the client).
+    // Refuse another network (same chain id, different genesis) before anything is sent.
+    await this.verifyNetwork();
     const startTime = Date.now();
     const tx = await this.wallet.sendTransaction({
       to: PRECOMPILE_ADDRESSES.INFERENCE_RUN,
