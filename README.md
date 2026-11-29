@@ -2,6 +2,8 @@
 
 The TypeScript/JavaScript SDK for the [Citrate Network](https://citrate.ai), an AI-native Layer-1 BlockDAG (chain id **40204**, native token **SALT**). One package covers the whole developer surface: chain reads and signed transactions, on-chain model deployment and inference, the OpenAI-compatible inference gateway, Citrate identity (OIDC + SIWE), the ERC-4337 embedded smart wallet, entitlements, and agent memory.
 
+Tokenomics are not yet determined; see [docs.citrate.ai](https://docs.citrate.ai).
+
 Works in Node.js (≥ 16; 20 LTS recommended) and the browser. Ships ESM, CommonJS and type declarations.
 
 ```bash
@@ -42,6 +44,7 @@ Success prints one explicit result such as
 | Identity | `identity.*` | Sign users in with OIDC (PKCE) or Sign-In with Ethereum, verify ID tokens, predict a user's wallet address |
 | Embedded wallet | `aa.*` | Build, sign (passkey or EOA) and submit ERC-4337 user operations for a user's smart account |
 | Entitlements | `entitlements.*` | Turn an identity claim into capabilities (`can(claim, 'gatewayKeys')`) |
+| Contract verification | `verifyContract`, `deployAndVerify` | Verify Solidity source on CitrateScan from forge or hardhat build-info, or deploy and verify in one call |
 | Memory | `memory.*` | Read and write agent memory on a citrate-memories gateway (REST or MCP) |
 | Crypto | `KeyManager`, `CryptoManager`, `ShamirSecretSharing` | Keys, signing, ECDH encryption, hashing, secret sharing |
 | React | `@citratelabs/sdk/react/hooks` | `useCitrateClient`, `useInference`, `useModelDeployment`, `useModelInfo`, `useModelList` |
@@ -141,6 +144,103 @@ const reply = await gw.chatCompletions({
 
 Also: `listModels()`, `getUsage()`, `health()`. Errors are `gateway.GatewayError` with the HTTP `status`. Point `baseUrl` at a local gateway for development.
 
+### Verifying contracts on CitrateScan
+
+`verifyContract` submits source to CitrateScan, the explorer for chain 40204, through its
+Etherscan-compatible API (`https://explorer.citrate.ai/api`). It sends `verifysourcecode`, polls
+`checkverifystatus`, and resolves when the explorer has recompiled the source and matched it to
+the code on chain. Input is a forge or hardhat build-info, or a solc standard JSON input. Only
+the sources the contract's metadata lists are sent, as forge and hardhat-verify do.
+
+```ts
+import { readFileSync } from 'node:fs';
+import { verifyContract, loadBuildInfo } from '@citratelabs/sdk';
+
+// forge: `forge build --build-info` writes out/build-info/<id>.json with the compiler input.
+const buildInfo = JSON.parse(readFileSync('out/build-info/<id>.json', 'utf8'));
+const result = await verifyContract({
+  chainId: 40204, // optional: sent as Etherscan v2 `chainid`; omit it for a local devnet explorer
+  address: '0xYourContractAddress',
+  buildInfo,
+  contract: 'src/MyContract.sol:MyContract', // or 'MyContract' when the name is unique
+  constructorArgs: '0x…', // optional: the explorer reads them from the creation transaction
+});
+// result.status: 'verified' | 'already_verified'
+
+// hardhat: pass the contract artifact; loadBuildInfo (Node only) follows its .dbg.json.
+const hh = await loadBuildInfo('artifacts/contracts/MyContract.sol/MyContract.json');
+await verifyContract({ chainId: 40204, address: '0xYourContractAddress', buildInfo: hh.buildInfo, contract: hh.contract! });
+```
+
+`deployAndVerify` deploys the contract from the build-info through a `CitrateClient` with a
+private key, using the same signer path and genesis check as every other transaction. It then
+verifies the contract, passing the creation transaction hash. While the explorer has not indexed
+the new contract yet, it retries the submission.
+
+```ts
+import { CitrateClient, deployAndVerify } from '@citratelabs/sdk';
+
+const client = new CitrateClient({ rpcUrl: 'https://rpc.citrate.ai', privateKey: process.env.DEPLOYER_KEY! });
+const { address, txHash, verification } = await deployAndVerify({
+  client,
+  chainId: 40204,
+  buildInfo,
+  contract: 'src/MyContract.sol:MyContract',
+  args: [7n, 'hello'], // ABI-encoded with the contract's ABI from the build-info
+});
+```
+
+Options:
+- `chainId`: optional. When given, it is sent as Etherscan v2 `chainid` on the submission and on
+  every status call. When omitted, no `chainid` is sent, so an explorer for a local devnet with
+  another chain id works. This matches `citrate contract verify --chain-id`.
+- `explorerUrl` (default `https://explorer.citrate.ai/api`), `apiKey` (sent as `apikey`, not
+  required), `compilerVersion` (otherwise read from the contract metadata), `creationTxHash`.
+- `wait: false`: return the guid without polling.
+- `pollIntervalMs` (3000) and `timeoutMs` (300000) for the status polling. A transient error while
+  polling (connection reset, request timeout, HTTP 5xx or 429) does not end the wait: the poll is
+  retried with a backoff that doubles from `pollIntervalMs` up to `transientBackoffMaxMs` (30000),
+  within `timeoutMs`. A 4xx other than 429, or a `Fail` verdict, ends it. `pollIntervalMs` is at
+  least `MIN_POLL_INTERVAL_MS` (5), so 0 does not retry in a tight loop.
+- `requestTimeoutMs` (60000): each explorer request is aborted after this long, or at the
+  `timeoutMs` deadline while waiting, whichever comes first.
+- `rateLimitRetries` (3) and `rateLimitBackoffMs` (5000) for `Max rate limit reached`. The explorer
+  takes one submission per 5 s per IP, so `deployAndVerify` also waits at least
+  `rateLimitBackoffMs` between resubmissions while the contract is not indexed yet
+  (`indexTimeoutMs`, default 120000).
+
+`checkVerifyStatus(guid)` and `waitForVerification(guid)` poll a job you submitted earlier; pass
+the same `chainId` (or none) as the submission.
+
+`CitrateClient.deployContract({ data, value?, gasLimit?, receiptTimeoutMs? })` waits at most
+`receiptTimeoutMs` (default 120000) for the receipt and throws a `CitrateError` with code
+`DEPLOY_TIMEOUT` past it, or `DEPLOY_FAILED` (with `details.txHash` and `details.blockNumber`)
+when the creation reverts. ethers 6 reports a reverted transaction (status-0 receipt) as a
+`CALL_EXCEPTION` from `tx.wait`; `deployContract` turns that into `DEPLOY_FAILED`.
+`deployAndVerify` passes `receiptTimeoutMs`, `value` and `gasLimit` to `deployContract`.
+
+Errors extend `VerificationError`:
+- `BuildInfoError`: bad input, nothing sent. A plain `forge build` (without `--build-info`) gets
+  this error, with the fix in the message.
+- `VerificationFailedError`: `Fail - Unable to verify`.
+- `VerificationRejectedError`: the explorer's refusal string, e.g. `Unable to locate ContractCode at 0x…`.
+- `VerificationRateLimitedError`: still rate limited after retries.
+- `VerificationTimeoutError`: no verdict yet. The job may still finish.
+- `ExplorerResponseError`: the explorer could not be reached or gave an unexpected answer.
+  `transient` is true for a transport failure, a timeout, HTTP 5xx and 429.
+
+The explorer accepts at most 64 files and 2 MiB, inline content only.
+
+forge and hardhat can verify against the same API directly. Two details matter on chain 40204:
+
+- **forge:** use `--verifier custom --verifier-url https://explorer.citrate.ai/api --verifier-api-key citrate`.
+  With forge 1.5.1, `--verifier etherscan` stops before sending anything ("No known Etherscan API
+  URL for chain `40204`"). `--verifier-api-key` must be present, and any value works.
+- **hardhat-verify:** give `etherscan.apiKey` as a per-network object (`{ citrate: "citrate" }`)
+  with a `customChains` entry for chainId 40204 (`apiURL: "https://explorer.citrate.ai/api"`).
+  With hardhat-verify 2.1.3 a single string `apiKey` switches it to Etherscan's v2 mode, which
+  ignores `customChains` and sends the request to api.etherscan.io.
+
 ### Identity: sign in with OIDC or Ethereum
 
 `identity.IdentityClient` talks to `auth.citrate.ai`. The issuer is pinned to the SDK's network artifact, so a spoofed discovery document can't redirect tokens elsewhere.
@@ -232,7 +332,7 @@ React ≥ 16.8 is an optional peer dependency; the main entry point never import
 
 ## Network constants
 
-Addresses and endpoints come from a vendored network artifact (`src/generated/federation-contract.json`), so they stay correct across chain redeployments. Import them; don't copy literals.
+Addresses and endpoints come from a vendored network artifact (`src/generated/federation-contract.json`), so they stay correct across chain redeployments. Import them; don't copy literals. This release carries the **r1007** address book (citrate-chain `contracts/addresses/40204.json`, the root book, genesis block `0xcf686345…ba96631`).
 
 | Constant | Value / contents |
 |---|---|
@@ -245,12 +345,17 @@ Addresses and endpoints come from a vendored network artifact (`src/generated/fe
 | `PRECOMPILES` | The precompile table carried in the network artifact (book names) |
 | `PRECOMPILE_ADDRESSES` | Every chain precompile by key, generated from citrate-chain (table below), plus the legacy keys |
 | `CHAIN_PRECOMPILES` | The same generated table with group, bridged and activation flags |
+| `EXPECTED_GENESIS_HASH` | Block-0 hash of the network the address book is for (r1007) |
 
 Block explorer: <https://explorer.citrate.ai>. Maintainers refresh the artifact with `npm run sync-contract`.
 
+### Network guard
+
+Several networks share chain id 40204 (r1005, r1006 and r1007 do), so the chain id alone can't tell whether an RPC has the contracts in the address book. Before `CitrateClient` sends a transaction, and before `identity.verifyWalletAddressOnChain` or `compute.ComputeRefunds` use a book address, the SDK reads block 0 from the RPC and throws `WrongNetworkError` (code `WRONG_NETWORK`) unless its hash is `EXPECTED_GENESIS_HASH`. With several RPC URLs every endpoint is checked, since a transaction is broadcast to all of them. Call `client.verifyNetwork()` to check up front. For another network pass `expectedGenesisHash: '0x…'`; for a local dev chain pass `expectedGenesisHash: null`.
+
 ### Precompiles
 
-`PRECOMPILE_ADDRESSES` and `CHAIN_PRECOMPILES` are generated from citrate-chain (`core/execution/src/precompiles/mod.rs` and the `precompiles` block of `contracts/addresses/40204.json`) by `npm run sync-precompiles -- --chain ../citrate-chain`; `npm run verify:precompiles` fails on drift. Groups: `pure` and `agent` are bridged into the EVM; `hosted` is the node-served inference family. The agent precompiles are active from genesis on 40204. Legacy keys kept for compatibility: `MODEL`, `ARTIFACT`, `GOVERNANCE` (node state precompiles at `0x…1000`, `0x…1002`, `0x…1003`), `INFERENCE_DEPLOY`/`RUN`/`BATCH`/`METADATA`/`BENCHMARK`/`ENCRYPT` (aliases of the `MODEL_*` keys), and `INFERENCE_VERIFY` (`0x…0104`, retired on chain and always rejects; use `INFERENCE_PROOF_VERIFY`).
+`PRECOMPILE_ADDRESSES` and `CHAIN_PRECOMPILES` are generated from citrate-chain (`core/execution/src/precompiles/mod.rs` and the `precompiles` block of `contracts/addresses/r1006/40204.json`) by `npm run sync-precompiles -- --chain ../citrate-chain`; `npm run verify:precompiles` fails on drift. Groups: `pure` and `agent` are bridged into the EVM; `hosted` is the node-served inference family. The agent precompiles are active from genesis on 40204. Legacy keys kept for compatibility: `MODEL`, `ARTIFACT`, `GOVERNANCE` (node state precompiles at `0x…1000`, `0x…1002`, `0x…1003`), `INFERENCE_DEPLOY`/`RUN`/`BATCH`/`METADATA`/`BENCHMARK`/`ENCRYPT` (aliases of the `MODEL_*` keys), and `INFERENCE_VERIFY` (`0x…0104`, retired on chain and always rejects; use `INFERENCE_PROOF_VERIFY`).
 
 <!-- precompiles:begin (generated by `npm run sync-precompiles`; do not edit) -->
 | Key | Address | Group | Name | In book |
@@ -285,7 +390,7 @@ Block explorer: <https://explorer.citrate.ai>. Maintainers refresh the artifact 
 
 ## Errors
 
-Every SDK error extends `CitrateError`: `NetworkError`, `AuthenticationError`, `ValidationError`, `ModelNotFoundError`, `ModelDeploymentError`, `InferenceError`, `InsufficientFundsError`, `EncryptionError`, `TimeoutError`, `ConfigurationError`, `IPFSError`. Module clients add their own: `gateway.GatewayError`, `memory.MemoryError`, `identity.IdentityError`, `identity.IdTokenError`, `aa.BundlerRpcError`.
+Every SDK error extends `CitrateError`: `NetworkError`, `WrongNetworkError`, `AuthenticationError`, `ValidationError`, `ModelNotFoundError`, `ModelDeploymentError`, `InferenceError`, `InsufficientFundsError`, `EncryptionError`, `TimeoutError`, `ConfigurationError`, `IPFSError`. Module clients add their own: `VerificationError` and its subclasses (see [Verifying contracts](#verifying-contracts-on-citratescan)), `gateway.GatewayError`, `memory.MemoryError`, `identity.IdentityError`, `identity.IdTokenError`, `aa.BundlerRpcError`.
 
 ## For AI agents
 
@@ -295,7 +400,7 @@ Read this section before generating code against this package.
 - **Network.** Chain id is `40204`. Take RPC URLs, contract addresses and precompile addresses from the exported constants. Never hardcode an address.
 - **Calls that sign or spend** (need `privateKey`, cost gas): `deployModel`, `inference`, `batchInference`. Everything else on `CitrateClient` is a read.
 - **Deliberately disabled:** `purchaseModelAccess` always throws. Don't work around it.
-- **Fail-closed behavior is intentional.** Remote `http://` endpoints are refused, encryption never downgrades to plaintext, and a wallet address that doesn't match the on-chain factory throws. Surface these errors to the user; don't disable the checks.
+- **Fail-closed behavior is intentional.** An RPC whose block 0 is not `EXPECTED_GENESIS_HASH` is refused (`WrongNetworkError`), remote `http://` endpoints are refused, encryption never downgrades to plaintext, and a wallet address that doesn't match the on-chain factory throws. Surface these errors to the user; don't disable the checks.
 - **Credentials.** `privateKey`, `cgk_` gateway keys, `bk_` bundler keys, ID tokens and memory connect tokens are secrets. Read them from the environment and never log them.
 - **Environment variables used by examples and tests:** `CITRATE_RPC_URL`, `CITRATE_CHAIN_ID`, `CITRATE_PRIVATE_KEY`, `CITRATE_GATEWAY_API_KEY`.
 
