@@ -65,6 +65,15 @@ export class WebSocketClient extends EventEmitter {
    * Connect to WebSocket
    */
   async connect(): Promise<void> {
+    // The platform WebSocket is a global in browsers and in Node.js 22+. On
+    // Node.js 20 (the supported floor) the caller installs one first.
+    if (typeof (globalThis as { WebSocket?: unknown }).WebSocket !== 'function') {
+      throw new CitrateError(
+        'WebSocketClient needs a WHATWG WebSocket on globalThis.WebSocket. Browsers and ' +
+          'Node.js 22+ provide one; on Node.js 20, assign an implementation before connect().',
+      );
+    }
+
     if (this.ws?.readyState === WebSocket.OPEN) {
       return;
     }

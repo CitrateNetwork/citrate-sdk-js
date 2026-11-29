@@ -127,6 +127,8 @@ await ws.startStreamingInference({
 
 Also: `subscribeToModel(modelId)`, `unsubscribeFromModel(modelId)`, `subscribeToMarketplace()`, `sendMessage(method, params)`, `disconnect()`. The client reconnects automatically (`reconnectAttempts`, `reconnectInterval`).
 
+`WebSocketClient` uses the platform WebSocket on `globalThis.WebSocket`. Browsers and Node.js 22+ provide it. On Node.js 20, assign a WHATWG-compatible implementation to `globalThis.WebSocket` before `connect()`; without one, `connect()` rejects with a `CitrateError` that says so.
+
 ### Inference gateway (OpenAI-compatible)
 
 Hosted models behind `https://infer.citrate.ai`. Authenticate with a `cgk_` gateway key.

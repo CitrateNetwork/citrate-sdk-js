@@ -9,10 +9,14 @@ release may carry breaking changes when a security fix requires them.
 ### Changed
 
 - Breaking, pre-1.0: the supported Node.js floor is now 20 (`engines.node` `>=20.0.0`, README and
-  CI agree). Every crypto path in the SDK, including streaming-inference stream IDs, Shamir share
-  coefficients and `CryptoManager`, draws from `globalThis.crypto` and fails closed without it.
-  Node 16 has no such global and Node 18 needs `--experimental-global-webcrypto`, so those lines
-  were never working targets for those paths.
+  CI agree). Streaming-inference stream IDs, Shamir share coefficients and `CryptoManager` (used by
+  `CitrateClient` and `KeyManager`) draw from `globalThis.crypto` and fail closed without it. Node 16
+  has no such global and Node 18 needs `--experimental-global-webcrypto`, so those lines were never
+  working targets for those paths. (The `identity` PKCE and ID-token helpers use `node:crypto` and
+  are unaffected.)
+- `WebSocketClient` still needs a platform WebSocket on `globalThis.WebSocket`: browsers and
+  Node.js 22+ provide one; on Node.js 20 the caller assigns one. `connect()` without it now rejects
+  with a `CitrateError` naming the requirement instead of a bare `ReferenceError`.
 
 ### Fixed
 
