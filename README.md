@@ -4,7 +4,7 @@ The TypeScript/JavaScript SDK for the [Citrate Network](https://citrate.ai), an 
 
 Tokenomics are not yet determined; see [docs.citrate.ai](https://docs.citrate.ai).
 
-Works in Node.js (≥ 16; 20 LTS recommended) and the browser. Ships ESM, CommonJS and type declarations.
+Works in Node.js (≥ 20) and the browser. Ships ESM, CommonJS and type declarations.
 
 ```bash
 npm install @citratelabs/sdk

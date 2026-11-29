@@ -6,6 +6,21 @@ release may carry breaking changes when a security fix requires them.
 
 ## [Unreleased]
 
+### Changed
+
+- Breaking, pre-1.0: the supported Node.js floor is now 20 (`engines.node` `>=20.0.0`, README and
+  CI agree). Every crypto path in the SDK, including streaming-inference stream IDs, Shamir share
+  coefficients and `CryptoManager`, draws from `globalThis.crypto` and fails closed without it.
+  Node 16 has no such global and Node 18 needs `--experimental-global-webcrypto`, so those lines
+  were never working targets for those paths.
+
+### Fixed
+
+- `WebSocketClient.startStreamingInference` stream IDs are 128 bits from `crypto.getRandomValues`
+  instead of `Date.now()` and `Math.random()`, so two streams started in the same millisecond no
+  longer share an ID and receive each other's events. Without Web Crypto the call rejects and
+  nothing is sent.
+
 ## [0.5.0] - 2026-11-12: the r1007 network
 
 Breaking, pre-1.0: the vendored address book and the genesis check move from r1006 to r1007 (live

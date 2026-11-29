@@ -7,10 +7,11 @@
  *     pinned, and `elliptic` wasn't even imported anywhere in src/.
  *   - Hashing, AES-GCM, PBKDF2, and HMAC now route exclusively
  *     through the Web Crypto API exposed by `globalThis.crypto`,
- *     which is available in Node.js >= 16.0 and every modern
- *     browser. The pre-RM-G2.6 `require('crypto')` and CryptoJS
- *     fallback paths are deleted — they only existed for IE11 /
- *     Node < 16, neither of which the SDK supports.
+ *     which Node.js exposes by default from 19 on (the supported
+ *     floor is 20, see package.json engines) and every modern
+ *     browser provides. The pre-RM-G2.6 `require('crypto')` and
+ *     CryptoJS fallback paths are deleted; the SDK does not support
+ *     runtimes without the global.
  */
 
 import { CitrateError } from '../errors/CitrateError';
@@ -24,7 +25,7 @@ function ensureWebCrypto(): SubtleCrypto {
   const c = (globalThis as { crypto?: Crypto }).crypto;
   if (!c || !c.subtle) {
     throw new Error(
-      'CryptoManager requires Web Crypto API. Node 16+ exposes it via globalThis.crypto.',
+      'CryptoManager requires the Web Crypto API on globalThis.crypto (Node.js 20+ or a modern browser).',
     );
   }
   return c.subtle;
