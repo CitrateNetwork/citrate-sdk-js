@@ -15,6 +15,8 @@ import { CitrateClient } from '../../src/client/CitrateClient';
 import { KeyManager } from '../../src/crypto/KeyManager';
 import { CryptoManager } from '../../src/crypto/CryptoManager';
 import { ModelConfig, ModelType, AccessType } from '../../src/types/Model';
+import { CitrateError } from '../../src/errors/CitrateError';
+import { InsecureTransportError } from '../../src/utils/transport';
 
 const SENDER_KEY =
   '0x0123456789012345678901234567890123456789012345678901234567890123';
@@ -65,7 +67,7 @@ describe('deployModel with a configured IPFS endpoint', () => {
       status: 200,
       json: async () => ({}),
     })) as unknown as typeof fetch;
-    const c = new CitrateClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, ipfsApiUrl: 'https://ipfs.example' });
+    const c = new CitrateClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, expectedGenesisHash: null, ipfsApiUrl: 'https://ipfs.example' });
     const send = captureSends(c, deployLogs());
 
     await expect(c.deployModel(new Uint8Array([1, 2, 3]), cfg)).rejects.toThrow(/no CID/);
@@ -78,7 +80,7 @@ describe('deployModel with a configured IPFS endpoint', () => {
       status: 200,
       json: async () => ({ Hash: '' }),
     })) as unknown as typeof fetch;
-    const c = new CitrateClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, ipfsApiUrl: 'https://ipfs.example' });
+    const c = new CitrateClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, expectedGenesisHash: null, ipfsApiUrl: 'https://ipfs.example' });
     const send = captureSends(c, deployLogs());
 
     await expect(c.deployModel(new Uint8Array([1, 2, 3]), cfg)).rejects.toThrow(/no CID/);
@@ -87,7 +89,7 @@ describe('deployModel with a configured IPFS endpoint', () => {
 
   test('a non-2xx add response fails the deploy before any transaction', async () => {
     globalThis.fetch = (async () => ({ ok: false, status: 502 })) as unknown as typeof fetch;
-    const c = new CitrateClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, ipfsApiUrl: 'https://ipfs.example' });
+    const c = new CitrateClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, expectedGenesisHash: null, ipfsApiUrl: 'https://ipfs.example' });
     const send = captureSends(c, deployLogs());
 
     await expect(c.deployModel(new Uint8Array([1, 2, 3]), cfg)).rejects.toThrow(/HTTP 502/);
@@ -101,12 +103,32 @@ describe('deployModel with a configured IPFS endpoint', () => {
       json: async () => ({ Hash: 'QmShouldNeverBeReached' }),
     }));
     globalThis.fetch = fetchSpy as unknown as typeof fetch;
-    const c = new CitrateClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, ipfsApiUrl: 'http://ipfs.remote.example' });
+    const c = new CitrateClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, expectedGenesisHash: null, ipfsApiUrl: 'http://ipfs.remote.example' });
     const send = captureSends(c, deployLogs());
 
-    await expect(c.deployModel(new Uint8Array([1, 2, 3]), cfg)).rejects.toThrow();
+    await expect(c.deployModel(new Uint8Array([1, 2, 3]), cfg)).rejects.toBeInstanceOf(InsecureTransportError);
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
+  });
+
+  test('an HTTPS endpoint that returns a CID is posted to, and the deploy records that CID', async () => {
+    const fetchSpy = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ Hash: 'QmReturnedByTheEndpoint' }),
+    }));
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+    const c = new CitrateClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, expectedGenesisHash: null, ipfsApiUrl: 'https://ipfs.example/' });
+    const send = captureSends(c, deployLogs());
+
+    const deployment = await c.deployModel(new Uint8Array([1, 2, 3]), cfg);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect((fetchSpy.mock.calls[0] as unknown[])[0]).toBe('https://ipfs.example/api/v0/add?pin=true');
+    expect(deployment.ipfsHash).toBe('QmReturnedByTheEndpoint');
+    expect(send).toHaveBeenCalledTimes(1);
+    const sent = (send.mock.calls[0] as unknown as [{ data: string }])[0];
+    const wire = JSON.parse(ethers.toUtf8String(sent.data));
+    expect(wire.ipfsHash).toBe('QmReturnedByTheEndpoint');
   });
 
   test('the upload request is bounded by a timeout signal; a timed-out upload fails the deploy', async () => {
@@ -129,7 +151,7 @@ describe('deployModel with a configured IPFS endpoint', () => {
         signal.addEventListener('abort', () => reject(signal.reason));
       });
     }) as unknown as typeof fetch;
-    const c = new CitrateClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, ipfsApiUrl: 'https://ipfs.example' });
+    const c = new CitrateClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, expectedGenesisHash: null, ipfsApiUrl: 'https://ipfs.example' });
     const send = captureSends(c, deployLogs());
 
     await expect(c.deployModel(new Uint8Array([1, 2, 3]), cfg)).rejects.toThrow(/transport layer/);
@@ -196,9 +218,9 @@ describe('decryptData envelope completeness', () => {
     const recipient = new KeyManager(RECIPIENT_KEY);
     const env = JSON.parse(await sender.encryptData('payload', recipient.getPublicKey()));
     delete env[field];
-    await expect(recipient.decryptData(JSON.stringify(env))).rejects.toThrow(
-      new RegExp(`missing required field '${field}'`),
-    );
+    const attempt = recipient.decryptData(JSON.stringify(env));
+    await expect(attempt).rejects.toBeInstanceOf(CitrateError);
+    await expect(attempt).rejects.toThrow(new RegExp(`missing required field '${field}'`));
   });
 });
 
