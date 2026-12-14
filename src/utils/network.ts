@@ -2,10 +2,14 @@
  * Network guard: refuse an RPC whose block 0 is not the genesis this SDK's address book
  * was generated for.
  *
- * r1005, r1006 and r1007 share chain id 40204, so `eth_chainId` cannot tell them apart. The
- * vendored federation artifact carries `chain.genesisHash` (citrate-chain
- * core/consensus/src/hardening.rs `R1007_GENESIS` today), and every path that pairs a book
- * address with an RPC reads block 0 first.
+ * Every network on chain id 40204 (r1005, r1006, r1007 and TOK1B, the live one) shares that id,
+ * so `eth_chainId` cannot tell them apart. The vendored federation artifact carries
+ * `chain.genesisHash` (TOK1B: citrate-chain core/consensus/src/tok1b_cut.rs `GENESIS`), and
+ * every path that pairs a book address with an RPC reads block 0 first.
+ *
+ * A contract that is not on the book's network has no entry in the book. `requireBookAddress`
+ * turns that into {@link NotOnThisNetworkError}; nothing falls back to an address of an earlier
+ * network.
  *
  * Data source: `eth_getBlockByNumber(0)` on the caller's RPC (ethers `getBlock(0)`).
  */
@@ -14,7 +18,7 @@ import { FEDERATION_CONTRACT } from '../generated/contract';
 
 const HASH_RE = /^0x[0-9a-f]{64}$/;
 
-/** Block-0 hash of the network the vendored address book describes (r1007 today). */
+/** Block-0 hash of the network the vendored address book describes (TOK1B). */
 export const EXPECTED_GENESIS_HASH: string = FEDERATION_CONTRACT.chain.genesisHash.toLowerCase();
 
 /* istanbul ignore next — build-time invariant */
@@ -28,6 +32,40 @@ export class WrongNetworkError extends CitrateError {
     super(message, 'WRONG_NETWORK', details);
     this.name = 'WrongNetworkError';
   }
+}
+
+/**
+ * The vendored address book has no such contract: it is not on this network. Thrown before any
+ * RPC call by helpers whose contract exists only on an earlier network.
+ */
+export class NotOnThisNetworkError extends CitrateError {
+  constructor(message: string, details?: Record<string, unknown>) {
+    super(message, 'NOT_ON_THIS_NETWORK', details);
+    this.name = 'NotOnThisNetworkError';
+  }
+}
+
+/** The address groups of the vendored book. */
+export type BookGroup = 'contracts' | 'aaStack' | 'membership';
+
+const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
+
+/**
+ * The book address of `name` in `group`, or throw {@link NotOnThisNetworkError} when the book
+ * has no such contract. Data source: the vendored federation artifact (no RPC call).
+ */
+export function requireBookAddress(group: BookGroup, name: string): string {
+  const table = FEDERATION_CONTRACT[group] as Record<string, string | null | undefined>;
+  const addr = Object.prototype.hasOwnProperty.call(table, name) ? table[name] : undefined;
+  if (typeof addr !== 'string' || !ADDRESS_RE.test(addr)) {
+    throw new NotOnThisNetworkError(
+      `${name} is not on this network (chain ${FEDERATION_CONTRACT.chain.chainId}, genesis ${EXPECTED_GENESIS_HASH}): ` +
+        'the address book has no such contract, so this call is not available here. ' +
+        'Pass an address explicitly only for a network that has it.',
+      { contract: name, group, genesisHash: EXPECTED_GENESIS_HASH, bookKind: FEDERATION_CONTRACT.chain.bookKind },
+    );
+  }
+  return addr;
 }
 
 /** Anything that can return block 0 with its hash (an ethers Provider qualifies). */

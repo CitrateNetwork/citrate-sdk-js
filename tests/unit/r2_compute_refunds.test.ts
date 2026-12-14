@@ -185,13 +185,17 @@ describe('compute refund claims', () => {
     }
   });
 
-  it('defaults to the federation contract addresses', () => {
+  it('defaults to the federation contract addresses for the contracts the book has', () => {
     const { ComputeRefunds } = compute();
-    const c = new ComputeRefunds(runner(0n));
+    // TOK1B: InferenceRouter is in the book; ComputeMarketplace and ComputePoolTraining are not.
+    expect(CONTRACT_ADDRESSES.ComputeMarketplace).toBeUndefined();
+    expect(CONTRACT_ADDRESSES.ComputePoolTraining).toBeUndefined();
+    const c = new ComputeRefunds(runner(0n), { computeMarketplace: MARKET, computePoolTraining: TRAINING });
     expect(c.addresses).toEqual({
-      computeMarketplace: CONTRACT_ADDRESSES.ComputeMarketplace,
+      computeMarketplace: MARKET,
       inferenceRouter: CONTRACT_ADDRESSES.InferenceRouter,
-      computePoolTraining: CONTRACT_ADDRESSES.ComputePoolTraining,
+      computePoolTraining: TRAINING,
     });
+    expect(() => new ComputeRefunds(runner(0n))).toThrow(expect.objectContaining({ code: 'NOT_ON_THIS_NETWORK' }));
   });
 });

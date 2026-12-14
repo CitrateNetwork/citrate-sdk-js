@@ -26,14 +26,22 @@ import {
   uuidToUserId,
   WalletPredictionError,
 } from '../../src/identity/wallet';
-import { AA_ADDRESSES } from '../../src/utils/constants';
+import { NotOnThisNetworkError } from '../../src/utils/network';
+
+// The r1006 / r1007 factory and implementation (same CREATE2 addresses on both). Neither is on
+// TOK1B, the network of the vendored book, so the vectors below pass them explicitly: they pin
+// the formula, not a live contract.
+const R1007 = {
+  factory: '0x6ee3b59099c9c812cdf1c9e7e6ff166b2558434c',
+  implementation: '0x2d742b98d867fc7363f530dd6d756622e4eb768d',
+} as const;
 
 const USER_ID_4242 = ('0x' + '42'.repeat(32)) as `0x${string}`;
 
 describe('predictWalletAddress — parity with the on-chain factory', () => {
   it('matches CitrateWalletFactory.predictAddress for the pinned userId', () => {
     // r1006 factory 0x6ee3b590… (offline; the formula reproduces r1005's live 0x6Ef76179…).
-    expect(predictWalletAddress(USER_ID_4242)).toBe('0xEFf9CC174Cdcbe60FF9D8D2b469Fb94008C8336D');
+    expect(predictWalletAddress(USER_ID_4242, R1007)).toBe('0xEFf9CC174Cdcbe60FF9D8D2b469Fb94008C8336D');
   });
 
   it('the formula reproduces the r1005 live factory answer (2026-10-06) from its inputs', () => {
@@ -45,20 +53,16 @@ describe('predictWalletAddress — parity with the on-chain factory', () => {
     ).toBe('0x6Ef7617980a1fe91D3449315E8D48f99A68Bb5eA');
   });
 
-  it('uses the artifact factory + implementation by default (never a hand-pinned address)', () => {
-    // The default implementation is the factory's on-chain implementation() = CitrateWallet.
-    const explicit = predictWalletAddress(USER_ID_4242, {
-      factory: AA_ADDRESSES.CitrateWalletFactory,
-      implementation: AA_ADDRESSES.CitrateWallet,
-    });
-    expect(explicit).toBe(predictWalletAddress(USER_ID_4242));
+  it('has no default on TOK1B: the book has no factory, so the default refuses (never a hand-pinned address)', () => {
+    expect(() => predictWalletAddress(USER_ID_4242)).toThrow(NotOnThisNetworkError);
+    expect(() => predictWalletAddress(USER_ID_4242, { factory: R1007.factory })).toThrow(NotOnThisNetworkError);
   });
 
   it('is deterministic and differs across userIds', () => {
-    const a = predictWalletAddress(('0x' + '01'.repeat(32)) as `0x${string}`);
-    const b = predictWalletAddress(('0x' + '02'.repeat(32)) as `0x${string}`);
+    const a = predictWalletAddress(('0x' + '01'.repeat(32)) as `0x${string}`, R1007);
+    const b = predictWalletAddress(('0x' + '02'.repeat(32)) as `0x${string}`, R1007);
     expect(a).not.toBe(b);
-    expect(predictWalletAddress(('0x' + '01'.repeat(32)) as `0x${string}`)).toBe(a);
+    expect(predictWalletAddress(('0x' + '01'.repeat(32)) as `0x${string}`, R1007)).toBe(a);
   });
 
   it('rejects a malformed userId', () => {

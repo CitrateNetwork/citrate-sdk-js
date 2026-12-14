@@ -341,19 +341,21 @@ Addresses and endpoints come from a vendored network artifact (`src/generated/fe
 | `CHAIN_IDS.TESTNET` | `40204` |
 | `DEFAULT_RPC_URLS[40204]` | `['https://rpc.citrate.ai']` |
 | `DEFAULT_WS_URLS[40204]` | `'wss://rpc.citrate.ai/ws'` |
-| `AA_ADDRESSES` | EntryPoint, wallet factory, paymaster, validators |
+| `AA_ADDRESSES` | EntryPoint, PQAccount, PQAccountFactory, Paymaster |
 | `CONTRACT_ADDRESSES` | Named application contracts (ModelRegistry, …) |
-| `MEMBERSHIP_ADDRESSES` | Membership SBT and stake vault |
+| `MEMBERSHIP_ADDRESSES` | MemberSBTv2 and NodeGrantPool (the earlier network's names are `null`) |
 | `PRECOMPILES` | The precompile table carried in the network artifact (book names) |
 | `PRECOMPILE_ADDRESSES` | Every chain precompile by key, generated from citrate-chain (table below), plus the legacy keys |
 | `CHAIN_PRECOMPILES` | The same generated table with group, bridged and activation flags |
-| `EXPECTED_GENESIS_HASH` | Block-0 hash of the network the address book is for (r1007) |
+| `EXPECTED_GENESIS_HASH` | Block-0 hash of the network the address book is for (TOK1B) |
 
 Block explorer: <https://explorer.citrate.ai>. Maintainers refresh the artifact with `npm run sync-contract`.
 
 ### Network guard
 
-Several networks share chain id 40204 (r1005, r1006 and r1007 do), so the chain id alone can't tell whether an RPC has the contracts in the address book. Before `CitrateClient` sends a transaction, and before `identity.verifyWalletAddressOnChain` or `compute.ComputeRefunds` use a book address, the SDK reads block 0 from the RPC and throws `WrongNetworkError` (code `WRONG_NETWORK`) unless its hash is `EXPECTED_GENESIS_HASH`. With several RPC URLs every endpoint is checked, since a transaction is broadcast to all of them. Call `client.verifyNetwork()` to check up front. For another network pass `expectedGenesisHash: '0x…'`; for a local dev chain pass `expectedGenesisHash: null`.
+Several networks share chain id 40204 (r1005, r1006, r1007 and TOK1B, the live one since 2026-12-11), so the chain id alone can't tell whether an RPC has the contracts in the address book. Before `CitrateClient` sends a transaction, and before `identity.verifyWalletAddressOnChain` or `compute.ComputeRefunds` use a book address, the SDK reads block 0 from the RPC and throws `WrongNetworkError` (code `WRONG_NETWORK`) unless its hash is `EXPECTED_GENESIS_HASH`. With several RPC URLs every endpoint is checked, since a transaction is broadcast to all of them. Call `client.verifyNetwork()` to check up front. For another network pass `expectedGenesisHash: '0x…'`; for a local dev chain pass `expectedGenesisHash: null`.
+
+The address book is the TOK1B book. A contract that existed only on an earlier network has no entry in it, and a helper that needs one throws `NotOnThisNetworkError` (code `NOT_ON_THIS_NETWORK`) before any RPC call instead of using an old address. Today that covers `identity.predictWalletAddress` and `identity.verifyWalletAddressOnChain` with the book defaults (TOK1B has no CitrateWalletFactory; member accounts there are PQ accounts, which this SDK does not build yet) and `compute.ComputeRefunds` with the book defaults (no ComputeMarketplace or ComputePoolTraining). `requireBookAddress(group, name)` gives the same check for your own code.
 
 ### Precompiles
 

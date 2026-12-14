@@ -36,7 +36,15 @@ if (!existsSync(CANONICAL)) {
 }
 
 const canonical = JSON.parse(readFileSync(CANONICAL, 'utf8'));
-if (canonical.schemaVersion !== 1) { console.error(`[sync-contract] unexpected schemaVersion ${canonical.schemaVersion}`); process.exit(1); }
+// Schema 2 is the TOK1B book shape (chain.bookKind "tok1b": PQ account stack, TOK1B membership
+// names). This SDK reads that shape only: a schema-1 artifact (an earlier network) or a later
+// schema is refused, so a sync can never move the SDK onto a book its code does not understand.
+if (canonical.schemaVersion !== 2) { console.error(`[sync-contract] unexpected schemaVersion ${canonical.schemaVersion}, this SDK reads schema 2`); process.exit(1); }
+if (canonical.chain?.bookKind !== 'tok1b') { console.error(`[sync-contract] chain.bookKind ${JSON.stringify(canonical.chain?.bookKind)}, expected "tok1b"`); process.exit(1); }
+const ADDR = /^0x[0-9a-fA-F]{40}$/;
+for (const name of ['EntryPoint', 'PQAccount', 'PQAccountFactory', 'Paymaster']) {
+  if (!ADDR.test(canonical.aaStack?.[name] ?? '')) { console.error(`[sync-contract] aaStack.${name} is not an address (${canonical.aaStack?.[name]})`); process.exit(1); }
+}
 if (canonical.chain?.chainId !== 40204) { console.error(`[sync-contract] chainId ${canonical.chain?.chainId}, expected 40204`); process.exit(1); }
 if (!/^0x[0-9a-f]{64}$/.test(canonical.chain?.genesisHash ?? '')) { console.error(`[sync-contract] chain.genesisHash ${canonical.chain?.genesisHash} is not a 32-byte lowercase hex hash`); process.exit(1); }
 

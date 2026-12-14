@@ -16,8 +16,13 @@
  */
 import { Interface } from 'ethers';
 import { CitrateError } from '../errors/CitrateError';
-import { CONTRACT_ADDRESSES } from '../utils/constants';
-import { assertGenesis, resolveExpectedGenesis, WrongNetworkError, type GenesisSource } from '../utils/network';
+import {
+  assertGenesis,
+  requireBookAddress,
+  resolveExpectedGenesis,
+  WrongNetworkError,
+  type GenesisSource,
+} from '../utils/network';
 
 const ABI = new Interface([
   'function claimRefund()',
@@ -84,12 +89,16 @@ function checkJobId(jobId: bigint | number): bigint {
   return id;
 }
 
+/**
+ * A caller-supplied address, else the book's. An empty caller value is MISSING_ADDRESS; a name
+ * the book does not have is NotOnThisNetworkError (never an address of another network).
+ */
 function pick(given: string | undefined, name: string): string {
-  const addr = given ?? (CONTRACT_ADDRESSES as Record<string, string | undefined>)[name];
-  if (!addr) {
+  if (given === undefined) return requireBookAddress('contracts', name);
+  if (!given) {
     throw new CitrateError(`no ${name} address configured`, 'MISSING_ADDRESS');
   }
-  return addr;
+  return given;
 }
 
 export interface ComputeRefundOptions {
@@ -111,6 +120,14 @@ export class ComputeRefunds {
     addresses: Partial<ComputeRefundAddresses> = {},
     options: ComputeRefundOptions = {},
   ) {
+    // An empty caller-supplied value is reported first, whatever the book holds.
+    for (const [given, name] of [
+      [addresses.computeMarketplace, 'ComputeMarketplace'],
+      [addresses.inferenceRouter, 'InferenceRouter'],
+      [addresses.computePoolTraining, 'ComputePoolTraining'],
+    ] as const) {
+      if (given !== undefined && !given) throw new CitrateError(`no ${name} address configured`, 'MISSING_ADDRESS');
+    }
     this.addresses = {
       computeMarketplace: pick(addresses.computeMarketplace, 'ComputeMarketplace'),
       inferenceRouter: pick(addresses.inferenceRouter, 'InferenceRouter'),
