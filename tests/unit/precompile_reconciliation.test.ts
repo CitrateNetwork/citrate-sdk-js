@@ -21,7 +21,10 @@ describe('precompile reconciliation vs the canonical artifact table', () => {
     // The canonical proof-verify precompile is InferenceProofVerify at 0x…0108.
     expect(PRECOMPILE_ADDRESSES.INFERENCE_VERIFY).toBe('0x0000000000000000000000000000000000000104');
     expect(Object.values(PRECOMPILES)).not.toContain(PRECOMPILE_ADDRESSES.INFERENCE_VERIFY);
-    expect(PRECOMPILES.InferenceProofVerify).toBe('0x0000000000000000000000000000000000000108');
+    // The TOK1B book's precompile block does not list the proof-verify precompile (0x…0108);
+    // the chain-generated table still carries it.
+    expect(PRECOMPILES.InferenceProofVerify).toBeUndefined();
+    expect(PRECOMPILE_ADDRESSES.INFERENCE_PROOF_VERIFY).toBe('0x0000000000000000000000000000000000000108');
   });
 
   it('DISCREPANCY: legacy 0x1000-range state precompiles are NOT enumerated in the canonical table', () => {

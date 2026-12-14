@@ -45,7 +45,11 @@ import { AA_ADDRESSES, CHAIN_IDS } from '../../src/utils/constants';
 const coder = AbiCoder.defaultAbiCoder();
 
 // Sourced from the federation contract artifact — never hand-pinned (DEVX-S0).
-const ENTRY_POINT = AA_ADDRESSES.EntryPoint;
+// The EntryPoint the pinned hash vector was earned against (r1006 / r1007). The address is
+// committed to the hash domain, so the vector keeps that address as an explicit input. It pins
+// the hashing formula; it has NOT been re-earned against the TOK1B EntryPoint
+// (AA_ADDRESSES.EntryPoint), which is a different contract at a different address.
+const ENTRY_POINT = '0x97d5391a647429233e202f99231743c53a648f3c';
 const CHAIN_ID = BigInt(CHAIN_IDS.TESTNET);
 const SENDER = '0x5cE327300221659b66323dC344C2275A7DA756fF' as const;
 
@@ -68,6 +72,11 @@ describe('gas packing', () => {
 });
 
 describe('getUserOpHash — parity with the LIVE EntryPoint v0.7 on 40204', () => {
+  it('the pinned vector uses the earlier EntryPoint, not the one in the TOK1B book', () => {
+    expect(AA_ADDRESSES.EntryPoint).toBe('0x6d4179b8d1e8a0e66eefd1726782aaf7f519019c');
+    expect(AA_ADDRESSES.EntryPoint).not.toBe(ENTRY_POINT);
+  });
+
   it('matches the on-chain hash for the pinned vector', () => {
     const op = buildPackedUserOp({
       sender: SENDER,

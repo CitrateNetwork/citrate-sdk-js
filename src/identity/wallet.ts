@@ -9,6 +9,11 @@
  * crate replicates. Inputs (factory + implementation) come from the federation contract
  * artifact (DEVX-S0), so they can never go stale against a reroll.
  *
+ * TOK1B (the live network since 2026-12-11) has no CitrateWalletFactory and no CitrateWallet:
+ * member accounts there are PQ accounts, which this SDK does not build yet. With the book
+ * defaults these helpers throw `NotOnThisNetworkError`; they still compute for a factory and
+ * implementation the caller supplies for a network that has them.
+ *
  * SECURITY (see handoffs/IDENTITY_AA_ADDRESS_DRIFT_2026-07-25.md): do NOT trust the
  * authority's `/aa/address` endpoint for the address — as of 2026-07-25 the deployed
  * authority runs stale AA env and returns a WRONG address. Compute locally here, and
@@ -17,8 +22,7 @@
  */
 import { Contract, concat, getAddress, keccak256, toUtf8Bytes, type Provider } from 'ethers';
 
-import { AA_ADDRESSES } from '../utils/constants';
-import { assertGenesis, resolveExpectedGenesis } from '../utils/network';
+import { assertGenesis, requireBookAddress, resolveExpectedGenesis } from '../utils/network';
 import { FEDERATION_CONTRACT, type Hex } from '../generated/contract';
 
 /** Solady minimal ERC-1967 clone initcode segments (implementation embedded at bytes 9..29). */
@@ -71,9 +75,9 @@ function erc1967InitCodeHash(implementation: string): string {
 }
 
 export interface PredictOptions {
-  /** Override the factory (defaults to the artifact's CitrateWalletFactory). */
+  /** The factory. Defaults to the book's CitrateWalletFactory; refuses when the book has none. */
   factory?: string;
-  /** Override the implementation (defaults to the artifact's CitrateWallet = factory.implementation()). */
+  /** The implementation. Defaults to the book's CitrateWallet; refuses when the book has none. */
   implementation?: string;
 }
 
@@ -94,8 +98,10 @@ export interface VerifyOnChainOptions extends PredictOptions {
  */
 export function predictWalletAddress(userId: string, opts: PredictOptions = {}): Hex {
   assertUserId(userId);
-  const factory = getAddress(opts.factory ?? AA_ADDRESSES.CitrateWalletFactory);
-  const implementation = opts.implementation ?? AA_ADDRESSES.CitrateWallet;
+  // Not on TOK1B: without a caller-supplied factory and implementation this refuses
+  // (NotOnThisNetworkError) instead of predicting an address no contract will ever deploy.
+  const factory = getAddress(opts.factory ?? requireBookAddress('aaStack', 'CitrateWalletFactory'));
+  const implementation = opts.implementation ?? requireBookAddress('aaStack', 'CitrateWallet');
   if (factory === ZERO) throw new WalletPredictionError('factory cannot be the zero address');
 
   const salt = keccak256(userId);
@@ -118,7 +124,7 @@ export async function verifyWalletAddressOnChain(
   opts: VerifyOnChainOptions = {},
 ): Promise<Hex> {
   const local = predictWalletAddress(userId, opts);
-  const factoryAddress = getAddress(opts.factory ?? AA_ADDRESSES.CitrateWalletFactory);
+  const factoryAddress = getAddress(opts.factory ?? requireBookAddress('aaStack', 'CitrateWalletFactory'));
   // PBA-L6b-027 (variant of the Python finding): the provider is only as good
   // as the chain it is on. Assert the chain id and that the factory has code
   // before trusting its answer, so a wrong-chain or hostile RPC cannot make
@@ -128,7 +134,7 @@ export async function verifyWalletAddressOnChain(
   if (chainId !== expectedChain) {
     throw new WalletPredictionError(`provider is on chain ${chainId}, expected chain ${expectedChain} — refusing to verify`);
   }
-  // Same chain id is not the same network (r1005, r1006 and r1007 are all 40204): verifying the
+  // Same chain id is not the same network (r1005, r1006, r1007 and TOK1B are all 40204): verifying the
   // book's factory also needs the book's genesis.
   const usesBook = opts.factory === undefined && opts.chainId === undefined;
   const expectedGenesis =

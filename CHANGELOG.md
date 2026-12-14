@@ -8,6 +8,22 @@ release may carry breaking changes when a security fix requires them.
 
 ### Changed
 
+- Breaking, pre-1.0: the vendored address book and the genesis check move from r1007 to the TOK1B
+  network (live since 2026-12-11, chain id still 40204). `EXPECTED_GENESIS_HASH` is now
+  `0xe369690404ecbcaeeeca7e9706ee0398e25c8d35e49c9752ff3fa94fdcdff82e`. The federation artifact is
+  schema 2 (`chain.bookKind` is `tok1b`); `npm run sync-contract` refuses any other schema.
+- `AA_ADDRESSES` names the TOK1B account stack (`EntryPoint`, `PQAccount`, `PQAccountFactory`,
+  `Paymaster`, `SenderCreator`, the guardian recovery modules). `MEMBERSHIP_ADDRESSES` names
+  `MemberSBTv2` and `NodeGrantPool`; `CitrateMemberSBT` and `MembershipStakeVault` are `null`.
+  `CONTRACT_ADDRESSES` is the 36 block-0 contracts of TOK1B.
+- New `NotOnThisNetworkError` (code `NOT_ON_THIS_NETWORK`) and `requireBookAddress(group, name)`.
+  A contract that is not on TOK1B has no entry in the book, and a helper that needs one refuses
+  before any RPC call: `predictWalletAddress` and `verifyWalletAddressOnChain` with the book
+  defaults (no CitrateWalletFactory or CitrateWallet on TOK1B), and `ComputeRefunds` with the
+  book defaults (no ComputeMarketplace or ComputePoolTraining). They still work with addresses
+  the caller supplies for a network that has those contracts.
+- Not in this change: a PQ account flow (address prediction and user operations for
+  `PQAccountFactory`), and a re-sync of the generated precompile table to the TOK1B chain revision.
 - Breaking, pre-1.0: the supported Node.js floor is now 20 (`engines.node` `>=20.0.0`, README and
   CI agree). Streaming-inference stream IDs, Shamir share coefficients and `CryptoManager` (used by
   `CitrateClient` and `KeyManager`) draw from `globalThis.crypto` and fail closed without it. Node 16

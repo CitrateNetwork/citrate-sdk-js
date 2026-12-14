@@ -16,7 +16,8 @@ import { ComputeRefunds } from '../../src/compute/refunds';
 import { verifyWalletAddressOnChain } from '../../src/identity/wallet';
 import { WrongNetworkError, assertGenesis, type GenesisSource } from '../../src/utils/network';
 
-const R1007_GENESIS = '0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631';
+// The genesis of the vendored book (TOK1B). The name is kept from the r1007 version of this file.
+const R1007_GENESIS = '0xe369690404ecbcaeeeca7e9706ee0398e25c8d35e49c9752ff3fa94fdcdff82e';
 const R1006_GENESIS = '0xa3651a272fe411948cbb4cf7cca4cee44be4248d32ab4376cea7636821c6cdd4';
 const R1005_GENESIS = '0x1dcfc4909dd9fdcb0f03c823d627e4b2032cc86bef5fc4561030d6c64b9775f1';
 const OWNER = '0x' + '11'.repeat(32);
@@ -241,17 +242,30 @@ describe('CitrateClient with several RPC URLs checks every endpoint', () => {
   });
 });
 
+// TOK1B has no ComputeMarketplace, ComputePoolTraining or CitrateWalletFactory. The refund client
+// still reads InferenceRouter from the book (so the genesis check applies), and the wallet check
+// pins the book's genesis for a caller-supplied factory.
+const ABSENT_ON_BOOK = {
+  computeMarketplace: '0x' + '11'.repeat(20),
+  computePoolTraining: '0x' + '33'.repeat(20),
+} as const;
+const WALLET_OPTS = {
+  factory: '0x6ee3b59099c9c812cdf1c9e7e6ff166b2558434c',
+  implementation: '0x2d742b98d867fc7363f530dd6d756622e4eb768d',
+  expectedGenesisHash: R1007_GENESIS,
+} as const;
+
 describe('caller-supplied FallbackProvider: every endpoint is checked', () => {
   it('ComputeRefunds refuses before any eth_call when one endpoint is on another genesis', async () => {
     await startNodes(R1007_GENESIS, R1007_GENESIS, R1006_GENESIS);
-    const r = new ComputeRefunds(fallback());
+    const r = new ComputeRefunds(fallback(), ABSENT_ON_BOOK);
     await expect(r.refundOwed('0x' + 'ab'.repeat(20))).rejects.toThrow(WrongNetworkError);
     for (const n of nodes) expect(n.count('eth_call')).toBe(0);
   });
 
   it('verifyWalletAddressOnChain refuses when one endpoint is on another genesis', async () => {
     await startNodes(R1006_GENESIS, R1007_GENESIS, R1007_GENESIS);
-    await expect(verifyWalletAddressOnChain(UID, fallback())).rejects.toThrow(WrongNetworkError);
+    await expect(verifyWalletAddressOnChain(UID, fallback(), WALLET_OPTS)).rejects.toThrow(WrongNetworkError);
     for (const n of nodes) expect(n.count('eth_call')).toBe(0);
   });
 });
@@ -265,7 +279,7 @@ describe('nested FallbackProviders: every leaf endpoint is checked', () => {
   it('a claim through an outer FallbackProvider wrapping an inner one refuses; r1005 never gets the raw tx', async () => {
     const [, , wrong] = await startNodes(R1007_GENESIS, R1007_GENESIS, R1006_GENESIS);
     const signer = new Wallet(OWNER, nested());
-    const r = new ComputeRefunds(signer);
+    const r = new ComputeRefunds(signer, ABSENT_ON_BOOK);
     await expect(r.claimNativeRefund()).rejects.toThrow(WrongNetworkError);
     expect(wrong!.count('eth_sendRawTransaction')).toBe(0);
     for (const n of nodes) expect(n.count('eth_sendRawTransaction')).toBe(0);
@@ -274,13 +288,13 @@ describe('nested FallbackProviders: every leaf endpoint is checked', () => {
 
   it('verifyWalletAddressOnChain refuses through a nested FallbackProvider', async () => {
     await startNodes(R1007_GENESIS, R1006_GENESIS, R1007_GENESIS);
-    await expect(verifyWalletAddressOnChain(UID, nested())).rejects.toThrow(WrongNetworkError);
+    await expect(verifyWalletAddressOnChain(UID, nested(), WALLET_OPTS)).rejects.toThrow(WrongNetworkError);
     for (const n of nodes) expect(n.count('eth_call')).toBe(0);
   });
 
   it('a nested all-r1007 set passes: every leaf reads block 0 and the claim is broadcast', async () => {
     await startNodes(R1007_GENESIS, R1007_GENESIS, R1007_GENESIS);
-    const r = new ComputeRefunds(new Wallet(OWNER, nested()));
+    const r = new ComputeRefunds(new Wallet(OWNER, nested()), ABSENT_ON_BOOK);
     const err = await r.claimNativeRefund().catch((e: unknown) => e);
     expect(err).not.toBeInstanceOf(WrongNetworkError);
     for (const n of nodes) expect(n.count('eth_getBlockByNumber', '0x0')).toBeGreaterThanOrEqual(1);
