@@ -21,6 +21,7 @@
  * took its threshold from the untrusted share; `verifyShares` only checked that
  * interpolation did not throw.
  */
+import { devClient } from '../fixtures/devClient';
 import * as fs from 'fs';
 import * as path from 'path';
 import { ethers } from 'ethers';
@@ -49,7 +50,7 @@ interface Captured {
 }
 
 function clientWithCapture(): { client: CitrateClient; captured: Captured[]; send: jest.Mock } {
-  const client = new CitrateClient({ rpcUrl: 'http://127.0.0.1:8545', expectedGenesisHash: null, privateKey: OWNER_KEY });
+  const client = devClient({ rpcUrl: 'http://127.0.0.1:8545', expectedGenesisHash: null, privateKey: OWNER_KEY });
   const captured: Captured[] = [];
   const send = jest.fn(async (tx: Captured) => {
     captured.push({ data: tx.data });

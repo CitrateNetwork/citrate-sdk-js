@@ -30,7 +30,7 @@ export class MemoryError extends Error {
 
 export type MemoryFetch = (
   url: string,
-  init?: { method?: string; headers?: Record<string, string>; body?: string },
+  init?: { method?: string; headers?: Record<string, string>; body?: string; redirect?: 'error' },
 ) => Promise<{
   ok: boolean;
   status: number;
@@ -142,6 +142,8 @@ export interface MemoryClientConfig {
   origin: string;
   /** OIDC id_token bearer, required for every `/api/orgs/*` route (not `health`). */
   idToken?: string;
+  /** Pair from an IdentityClient configured with pqPin. Use only with a trusted gateway. */
+  session?: Readonly<{ idToken: string; pqSignature: string }>;
   fetch?: MemoryFetch;
   /** Opt in to a remote plaintext origin (SJS-B / SPY-B-009). The id_token is a
    *  bearer credential; a remote `http://` origin is refused by default. */
@@ -178,7 +180,21 @@ export class MemoryClient {
   private readonly origin: string;
   private readonly fetch: MemoryFetch;
 
+  private readonly pair?: Readonly<{ idToken: string; pqSignature: string }>;
+
   constructor(private readonly config: MemoryClientConfig) {
+    if (config.session !== undefined) {
+      const { idToken, pqSignature } = config.session;
+      if (config.idToken !== undefined || !idToken || !pqSignature ||
+          !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(pqSignature)) {
+        throw new MemoryError('Supply one complete verified identity session');
+      }
+      const url = new URL(config.origin);
+      if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname !== '/') {
+        throw new MemoryError('Signed sessions require a trusted HTTPS gateway origin');
+      }
+      this.pair = { idToken, pqSignature };
+    }
     if (!config.origin) throw new MemoryError('memory gateway origin not configured');
     this.origin = enforceTransportSecurity(config.origin.replace(/\/$/, ''), {
       allowInsecureHttp: config.allowInsecureHttp ?? false,
@@ -196,10 +212,11 @@ export class MemoryClient {
   /** Scope to an org for the read/write surface. */
   org(org: string): OrgMemory {
     if (!org) throw new MemoryError('org id required');
-    return new OrgMemory(this.origin, org, this.fetch, () => this.requireToken());
+    return new OrgMemory(this.origin, org, this.fetch, () => this.requireToken(), this.pair?.pqSignature);
   }
 
   private requireToken(): string {
+    if (this.pair) return this.pair.idToken;
     if (!this.config.idToken) {
       throw new MemoryError('id_token required for org routes; set config.idToken', 401);
     }
@@ -214,7 +231,15 @@ export class OrgMemory {
     private readonly org: string,
     private readonly fetch: MemoryFetch,
     private readonly token: () => string,
+    private readonly pqSignature?: string,
   ) {}
+
+  private authHeaders(): Record<string, string> {
+    return {
+      authorization: `Bearer ${this.token()}`,
+      ...(this.pqSignature ? { 'X-Citrate-PQ-Sig': this.pqSignature } : {}),
+    };
+  }
 
   /** GET /api/orgs/:org/layout — the PCA-2D constellation scene for the org. */
   async layout(): Promise<Scene> {
@@ -288,7 +313,8 @@ export class OrgMemory {
     if (input.valid_from !== undefined) body.valid_from = input.valid_from;
     const res = await this.fetch(`${this.base()}/assert`, {
       method: 'POST',
-      headers: { authorization: `Bearer ${this.token()}`, 'content-type': 'application/json' },
+      redirect: 'error',
+      headers: { ...this.authHeaders(), 'content-type': 'application/json' },
       body: JSON.stringify(body),
     });
     if (!res.ok) throw statusError(res.status, 'assert');
@@ -304,7 +330,8 @@ export class OrgMemory {
     const url = `${this.base()}/${path}${qs ? `?${qs}` : ''}`;
     const res = await this.fetch(url, {
       method: 'GET',
-      headers: { authorization: `Bearer ${this.token()}` },
+      redirect: 'error',
+      headers: this.authHeaders(),
     });
     if (!res.ok) throw statusError(res.status, path);
     return res.json();

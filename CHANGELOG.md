@@ -1,3 +1,11 @@
+---
+created: 2026-12-26T23:16:00Z
+branch: feat/tok1b-sdk-20261226
+author: Citrate SDK maintainers and Codex
+status: candidate
+sprint: SDK-TOK1B
+---
+
 # Changelog
 
 All notable changes to `@citratelabs/sdk` are documented here. This project
@@ -5,6 +13,8 @@ follows [Semantic Versioning](https://semver.org/); while it is 0.x, a patch
 release may carry breaking changes when a security fix requires them.
 
 ## [Unreleased]
+
+## [0.6.0-rc.1] (candidate)
 
 ### Changed
 
@@ -22,8 +32,15 @@ release may carry breaking changes when a security fix requires them.
   defaults (no CitrateWalletFactory or CitrateWallet on TOK1B), and `ComputeRefunds` with the
   book defaults (no ComputeMarketplace or ComputePoolTraining). They still work with addresses
   the caller supplies for a network that has those contracts.
-- Not in this change: a PQ account flow (address prediction and user operations for
-  `PQAccountFactory`), and a re-sync of the generated precompile table to the TOK1B chain revision.
+- Move member integrations to `aa.deriveMemberAccount`, `aa.inspectMemberAccount` and the
+  custody-based SALT transfer and receipt helpers. Keep enrollment and recovery in Core.
+  The legacy Kernel path remains for compatible deployments only.
+- Pass a trusted `pqPin` for first-party Identity. Retain the paired `pqSignature` on refresh
+  and supply the verified pair to Memory. Dual verification requires Node 24.7+ with ML-DSA.
+- `listModels` returns summaries. Use `getModelInfo` for state and usage. Use Ethereum
+  new-head and pending-transaction subscriptions. Direct deployment and inference reject TOK1B.
+- Use `MLDSA65_VERIFY` and `STARK_VERIFY`. The exported map drops `INFERENCE_PROOF_VERIFY`
+  and `FOLD_COMMD_VERIFY`. Legacy `INFERENCE_VERIFY` is deprecated and always rejects.
 - Breaking, pre-1.0: the supported Node.js floor is now 20 (`engines.node` `>=20.0.0`, README and
   CI agree). Streaming-inference stream IDs, Shamir share coefficients and `CryptoManager` (used by
   `CitrateClient` and `KeyManager`) draw from `globalThis.crypto` and fail closed without it. Node 16

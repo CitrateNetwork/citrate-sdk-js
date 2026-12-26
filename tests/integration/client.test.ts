@@ -277,18 +277,18 @@ describe('CitrateClient Address Derivation', () => {
 // ============================================================================
 
 describe('CitrateClient Model Operations', () => {
-  it('listModels returns array or null', async () => {
+  it('listModels unwraps the node response and respects the limit', async () => {
     if (!nodeRunning) {
       console.log('Skipping: Node not running');
       return;
     }
 
-    try {
-      const models = await client.listModels();
-      expect(Array.isArray(models) || models === null).toBe(true);
-    } catch (error) {
-      // citrate_listModels might not be implemented
-      console.log('Note: citrate_listModels not implemented');
+    const models = await client.listModels(undefined, 1);
+    expect(Array.isArray(models)).toBe(true);
+    expect(models.length).toBeLessThanOrEqual(1);
+    if (models[0]) {
+      const detail = await client.getModelInfo(models[0].modelId);
+      expect(detail.modelId).toBe(models[0].modelId);
     }
   });
 
@@ -298,12 +298,7 @@ describe('CitrateClient Model Operations', () => {
       return;
     }
 
-    try {
-      await client.getModelInfo('nonexistent_model_id');
-      fail('Expected error for nonexistent model');
-    } catch (error) {
-      expect(error).toBeInstanceOf(Error);
-    }
+    await expect(client.getModelInfo('0x' + '00'.repeat(32))).rejects.toMatchObject({ code: 'MODEL_NOT_FOUND' });
   });
 });
 

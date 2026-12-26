@@ -9,7 +9,7 @@ import {
   ModelConfig,
   ModelDeployment,
   ModelInfo,
-  ModelStats
+  ModelSummary
 } from '../types/Model';
 import {
   InferenceRequest,
@@ -264,7 +264,7 @@ export function useModelInfo(
 }
 
 export interface UseModelListReturn {
-  models: ModelInfo[];
+  models: ModelSummary[];
   isLoading: boolean;
   error: Error | null;
   refetch: () => Promise<void>;
@@ -282,7 +282,7 @@ export function useModelList(
     throw new Error('React is required to use Citrate React hooks');
   }
 
-  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [models, setModels] = useState<ModelSummary[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<Error | null>(null);
 

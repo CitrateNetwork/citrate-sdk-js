@@ -57,7 +57,7 @@ describe('SJS-B-001 — citrateRole is not a blanket capability bypass', () => {
 
 // ── SJS-B-002 + SJS-B-001 through the identity spine ──────────────────────────────────────
 const ID = FEDERATION_CONTRACT.identity;
-const CLIENT_ID = 'citrate-core';
+const CLIENT_ID = 'third-party-test-app';
 const KID = 'kid-1';
 const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const JWKS: Jwk[] = [{ ...(publicKey.export({ format: 'jwk' }) as Jwk), kid: KID, use: 'sig', alg: 'RS256' }];

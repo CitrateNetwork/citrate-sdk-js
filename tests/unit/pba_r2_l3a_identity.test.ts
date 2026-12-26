@@ -24,7 +24,7 @@ import { IdentityClient, buildSiweMessage, type FetchLike } from '../../src/iden
 import { IdTokenError, verifyIdToken, type Jwk } from '../../src/identity/jwt';
 
 const ID = FEDERATION_CONTRACT.identity;
-const CLIENT_ID = 'citrate-core';
+const CLIENT_ID = 'third-party-test-app';
 const KID = 'kid-r2';
 const ADDRESS = getAddress('0x' + 'ab'.repeat(20));
 

@@ -10,7 +10,7 @@ import { IdentityClient, type FetchLike } from '../../src/identity/client';
 import type { Jwk } from '../../src/identity/jwt';
 
 const ID = FEDERATION_CONTRACT.identity;
-const CLIENT_ID = 'citrate-core';
+const CLIENT_ID = 'third-party-test-app';
 const KID = 'kid-1';
 
 const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });

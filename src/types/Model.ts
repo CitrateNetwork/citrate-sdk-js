@@ -88,21 +88,37 @@ export interface ModelDeployment {
   keyShareEnvelopes?: KeyShareEnvelope[];
 }
 
+/** citrate_listModels returns only metadata-level summaries. */
+export interface ModelSummary {
+  modelId: string;
+  owner: string;
+  name: string;
+  version: string;
+}
+
+/** On-chain policy. Only pay-per-use has a fee. */
+export type ModelAccessPolicy =
+  | { type: 'public' | 'private' }
+  | { type: 'restricted'; allowed: string[] }
+  | { type: 'payPerUse'; fee: bigint };
+
+/** citrate_getModel returns the numeric state version and separate metadata. */
 export interface ModelInfo {
   modelId: string;
+  modelHash: string;
   name: string;
-  description: string;
   owner: string;
-  modelType: ModelType;
-  accessType: AccessType;
-  accessPrice: bigint;
-  encrypted: boolean;
-  ipfsHash: string;
-  deploymentTime: number;
-  totalInferences: number;
-  totalRevenue: bigint;
-  metadata: Record<string, any>;
-  tags: string[];
+  version: number;
+  metadata: Record<string, unknown> & { name: string; version: string };
+  accessPolicy: ModelAccessPolicy;
+  usageStats: {
+    totalInferences: number;
+    totalGasUsed: number;
+    totalFeesEarned: bigint;
+    lastUsed: number;
+  };
+  artifacts: string[];
+  latestArtifact: string | null;
 }
 
 export interface ModelStats {

@@ -14,6 +14,9 @@
  */
 import { createPublicKey, verify as cryptoVerify, type JsonWebKey } from 'node:crypto';
 
+import { parsePins, verifyDualCompact } from './citrate-pqc-jws';
+import { firstPartyAudiences } from './audience';
+
 export class IdTokenError extends Error {
   constructor(message: string) {
     super(message);
@@ -45,6 +48,9 @@ export interface VerifyIdTokenOptions {
   issuer: string;
   audience: string;
   jwks: Jwk[];
+  /** Trusted build pin and detached signature are both required for a first-party audience. */
+  pqPin?: string | undefined;
+  pqSignature?: string;
   /** epoch-ms; defaults to Date.now(). */
   now?: number;
   /** seconds of allowed clock skew (default 60). */
@@ -63,6 +69,18 @@ function decodeSegment(seg: string): Record<string, unknown> {
 
 /** Verify an OIDC ID token and return its (now-trusted) claims. Throws IdTokenError on any failure. */
 export function verifyIdToken(token: string, opts: VerifyIdTokenOptions): IdTokenClaims {
+  const dual = firstPartyAudiences.has(opts.audience) || 'pqPin' in opts || 'pqSignature' in opts;
+  if (dual) {
+    if (!opts.pqSignature) throw new IdTokenError('Missing detached identity signature');
+    try {
+      verifyDualCompact(token, opts.pqSignature, {
+        pins: parsePins(opts.pqPin),
+        rsaJwks: opts.jwks.map((key) => ({ ...key })),
+      });
+    } catch {
+      throw new IdTokenError('Dual identity signature verification failed');
+    }
+  }
   const parts = token.split('.');
   if (parts.length !== 3) throw new IdTokenError('token must have three segments');
   const [headerSeg, payloadSeg, sigSeg] = parts as [string, string, string];
@@ -97,6 +115,7 @@ export function verifyIdToken(token: string, opts: VerifyIdTokenOptions): IdToke
 
   const payload = decodeSegment(payloadSeg) as IdTokenClaims;
 
+  if (dual && (typeof payload.sub !== 'string' || !payload.sub)) throw new IdTokenError('Missing identity subject');
   if (payload.iss !== opts.issuer) throw new IdTokenError(`iss mismatch: ${payload.iss}`);
   const aud = payload.aud;
   const audOk = Array.isArray(aud) ? aud.includes(opts.audience) : aud === opts.audience;

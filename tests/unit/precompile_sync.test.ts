@@ -27,7 +27,8 @@ interface Parser {
   buildTable(input: {
     modRs: string;
     agentForkRs: string;
-    book: { chainId: number; precompiles: Record<string, string> };
+    cutRs: string;
+    book: { chainId: number; bookKind: string; genesisHash: string; placeholder: boolean; precompiles: Record<string, string> };
   }): {
     entries: Array<{ name: string; key: string; address: string; group: string; bridged: boolean; activeFromGenesis: boolean }>;
   };
@@ -50,15 +51,42 @@ pub const AGENT_FORK_PRECOMPILE_ADDRESSES: [[u8; 20]; 2] = [
     lora::LORA_APPLY,                    // 0x0112
     agent_ops::AGENT_OPS,                // 0x0122
 ];
+
+pub const PQ_PRECOMPILE_ADDRESSES: [[u8; 20]; 2] = [
+    mldsa65::MLDSA65_VERIFY,     // 0x0123
+    stark_verify::STARK_VERIFY,  // 0x0131
+];
+
+pub const TOK1B_RETIRED_PRECOMPILE_ADDRESSES: [[u8; 20]; 3] = [
+    standard::ECADD.0,                     // 0x06
+    KZG_POINT_EVALUATION,                  // 0x0a
+    commd_fold_verify::FOLD_COMMD_VERIFY,   // 0x0130
+];
+`;
+const FIXTURE_CUT_RS = `
+pub const PLACEHOLDER: bool = false;
+pub const CHAIN_ID: u64 = 40204;
+pub const GENESIS: [u8; 32] = [${Array(32).fill('0xab').join(', ')}];
 `;
 const FIXTURE_AGENT_FORK_RS = 'pub const AGENT_PRECOMPILES_PINS: &[(u64, Option<u64>)] = &[(40204, None)];';
 const FIXTURE_BOOK = {
   chainId: 40204,
+  bookKind: 'tok1b',
+  placeholder: false,
+  genesisHash: '0x' + 'ab'.repeat(32),
   precompiles: {
     ModelDeploy: pad('100'),
     TensorCommit: pad('107'),
     X402Eip712Verify: pad('200'),
+    Mldsa65Verify: pad('123'),
+    StarkVerify: pad('131'),
   },
+};
+const FIXTURE = {
+  modRs: FIXTURE_MOD_RS,
+  agentForkRs: FIXTURE_AGENT_FORK_RS.replace('None', 'Some(0)'),
+  cutRs: FIXTURE_CUT_RS,
+  book: FIXTURE_BOOK,
 };
 
 describe('mod.rs parser (fixture)', () => {
@@ -93,18 +121,34 @@ describe('mod.rs parser (fixture)', () => {
     expect(() => parser.parseAgentForkPin('nothing here', 40204)).toThrow(/AGENT_PRECOMPILES_PINS/);
   });
 
-  test('a chain pin above genesis contradicts the genesis activation and fails', () => {
+  test.each(['None', 'Some(5000)'])('rejects an agent pin other than genesis (%s)', (pin) => {
     expect(() =>
-      parser.buildTable({ modRs: FIXTURE_MOD_RS, agentForkRs: FIXTURE_AGENT_FORK_RS.replace('None', 'Some(5000)'), book: FIXTURE_BOOK }),
+      parser.buildTable({ ...FIXTURE, agentForkRs: FIXTURE_AGENT_FORK_RS.replace('None', pin) }),
     ).toThrow(/genesis/);
   });
 
+  test('refuses an earlier network, rehearsal or mismatched genesis even on 40204', () => {
+    for (const change of [{ bookKind: 'r1007' }, { placeholder: true }, { genesisHash: '0x' + 'cd'.repeat(32) }]) {
+      expect(() => parser.buildTable({ ...FIXTURE, book: { ...FIXTURE_BOOK, ...change } })).toThrow(/TOK1B|genesis/);
+    }
+    expect(() => parser.buildTable({ ...FIXTURE, cutRs: FIXTURE_CUT_RS.replace('false', 'true') })).toThrow(/TOK1B/);
+  });
+
+  test('book-only entries cannot introduce a retired address or hide missing PQ support', () => {
+    const precompiles = FIXTURE_BOOK.precompiles;
+    for (const change of [{ OldFold: pad('130') }, { EcAdd: pad('6') }, { StarkVerify: pad('132') }]) {
+      const book = { ...FIXTURE_BOOK, precompiles: { ...precompiles, ...change } };
+      expect(() => parser.buildTable({ ...FIXTURE, book })).toThrow(/retired|PQ precompile/);
+    }
+  });
+
   test('buildTable merges book names with the arrays and groups every address', () => {
-    const { entries } = parser.buildTable({ modRs: FIXTURE_MOD_RS, agentForkRs: FIXTURE_AGENT_FORK_RS, book: FIXTURE_BOOK });
+    const { entries } = parser.buildTable(FIXTURE);
     const byAddr = Object.fromEntries(entries.map((e) => [e.address, e]));
     expect(byAddr[pad('100')]).toMatchObject({ name: 'ModelDeploy', key: 'MODEL_DEPLOY', group: 'hosted', bridged: false });
     expect(byAddr[pad('107')]).toMatchObject({ name: 'TensorCommit', key: 'TENSOR_COMMIT', group: 'pure', bridged: true });
-    expect(byAddr[pad('130')]).toMatchObject({ name: 'FoldCommdVerify', key: 'FOLD_COMMD_VERIFY', group: 'pure' });
+    expect(byAddr[pad('130')]).toBeUndefined();
+    expect(byAddr[pad('123')]).toMatchObject({ name: 'Mldsa65Verify', key: 'MLDSA65_VERIFY', group: 'pq', bridged: true });
     expect(byAddr[pad('112')]).toMatchObject({ name: 'LoraApply', group: 'agent', bridged: true, activeFromGenesis: true });
     expect(entries.map((e) => e.address)).toEqual([...entries.map((e) => e.address)].sort());
   });
@@ -171,11 +215,21 @@ describe('PRECOMPILE_ADDRESSES is built from the generated chain table', () => {
     expect(CHAIN_PRECOMPILE_SOURCE.agentForkActivationHeight).toBe(0);
   });
 
-  test('the bridged pure set from mod.rs is present, including 0x0130', () => {
+  test('TOK1B excludes retired entries even when the pure array still lists them', () => {
     const pure = CHAIN_PRECOMPILES.filter((e) => e.group === 'pure');
-    expect(pure).toHaveLength(16);
-    expect((PRECOMPILE_ADDRESSES as Record<string, string>).FOLD_COMMD_VERIFY).toBe(pad('130'));
-    expect((PRECOMPILE_ADDRESSES as Record<string, string>).INFERENCE_PROOF_VERIFY).toBe(pad('108'));
+    expect(pure).toHaveLength(14);
+    expect(PRECOMPILE_ADDRESSES).not.toHaveProperty('FOLD_COMMD_VERIFY');
+    expect(PRECOMPILE_ADDRESSES).not.toHaveProperty('INFERENCE_PROOF_VERIFY');
+    for (const short of ['6', '7', '8', 'a', '108', '130']) {
+      expect(Object.values(PRECOMPILE_ADDRESSES)).not.toContain(pad(short));
+    }
+  });
+
+  test('both TOK1B verifiers are bridged at genesis and appear in the root book', () => {
+    const pq = CHAIN_PRECOMPILES.filter((e) => e.group === 'pq');
+    expect(pq).toHaveLength(2);
+    expect(pq[0]).toMatchObject({ key: 'MLDSA65_VERIFY', address: pad('123'), bridged: true, activeFromGenesis: true, inBook: true });
+    expect(pq[1]).toMatchObject({ key: 'STARK_VERIFY', address: pad('131'), bridged: true, activeFromGenesis: true, inBook: true });
   });
 
   test('the README precompile table is the generated one', () => {

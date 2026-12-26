@@ -34,7 +34,7 @@ export * from './utils/network';
 // export * from './react/hooks'; // Commented out to avoid requiring React as dependency
 
 // Version (kept in sync with package.json)
-export const VERSION = '0.5.0';
+export { SDK_VERSION as VERSION } from './utils/constants';
 // Embedded wallet (ERC-4337 v0.7 / Kernel v3) — EW-S1 WP-7
 export * as aa from './aa';
 

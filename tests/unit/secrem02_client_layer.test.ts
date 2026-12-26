@@ -17,6 +17,7 @@
  * The transport is mocked at `wallet.sendTransaction` — nothing leaves the
  * process; assertions inspect exactly what would have hit public calldata.
  */
+import { devClient } from '../fixtures/devClient';
 import * as fs from 'fs';
 import * as path from 'path';
 import { ethers } from 'ethers';
@@ -79,7 +80,7 @@ function deployReceiptLogs(): Array<{ topics: string[]; data: string }> {
 }
 
 function newClient(): CitrateClient {
-  return new CitrateClient({ rpcUrl: RPC_URL, expectedGenesisHash: null, privateKey: SENDER_KEY });
+  return devClient({ rpcUrl: RPC_URL, expectedGenesisHash: null, privateKey: SENDER_KEY });
 }
 
 const validModelConfig: ModelConfig = {

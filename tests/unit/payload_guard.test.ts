@@ -4,6 +4,7 @@
  * deployModel guards the transaction data, serialises it once, guards the
  * parsed payload (duplicate keys refused), and sends that exact payload.
  */
+import { devClient } from '../fixtures/devClient';
 import { ethers } from 'ethers';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -16,7 +17,7 @@ const Y = 'ab'.repeat(32);
 const MODEL = new TextEncoder().encode('m');
 
 function client(): { c: CitrateClient; sent: string[] } {
-  const c = new CitrateClient({ rpcUrl: 'http://127.0.0.1:8545', expectedGenesisHash: null, privateKey: OWNER });
+  const c = devClient({ rpcUrl: 'http://127.0.0.1:8545', expectedGenesisHash: null, privateKey: OWNER });
   const sent: string[] = [];
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   (c as any).wallet.sendTransaction = async (tx: { data: string }) => {

@@ -97,14 +97,12 @@ jobs:
 
   # Precompile drift gate: src/generated/precompiles.40204.ts (and the README precompile table)
   # must match citrate-chain's precompile arrays (core/execution/src/precompiles/mod.rs), the agent
-  # fork pin (core/execution/src/agent_fork.rs) and the book's `precompiles` block
-  # (contracts/addresses/r1006/40204.json, the r1006 book). citrate-chain is public, so this
-  # needs no token. CHAIN_REF pins the chain commit the generated file was built from; bump it
-  # with every `npm run sync-precompiles` (e4ed35d5 = chain main with the final r1006 book).
+  # fork pin, the TOK1B network cut and the root address book. Update CHAIN_REF alongside
+  # the generated table when the federation changes its node pin.
   precompile-drift:
     runs-on: ubuntu-latest
     env:
-      CHAIN_REF: e4ed35d56ab82e3b0eb7cf2c50f3964749c962c8
+      CHAIN_REF: bcffc3854fae10b282088898933dc57961a3b53d
     steps:
       - name: Checkout this repo
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -119,10 +117,22 @@ jobs:
           sparse-checkout: |
             core/execution/src/precompiles/mod.rs
             core/execution/src/agent_fork.rs
-            contracts/addresses/r1006/40204.json
+            core/consensus/src/tok1b_cut.rs
+            contracts/addresses/40204.json
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
       - name: Precompile drift gate (blocking)
         run: cd citrate-sdk-js && npm run verify:precompiles -- --chain ../citrate-chain
+
+  member-interop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - name: Verify dual identity and member operations on an ML-DSA runtime
+        run: npm test -- --runInBand --runTestsByPath tests/unit/identity_tok1b.test.ts tests/unit/member_account.test.ts

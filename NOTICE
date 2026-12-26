@@ -24,3 +24,9 @@ Contact
 =======
 Partnerships, commercial licensing, and IP inquiries: Partnerships@Citrate.ai
 Security and vulnerability disclosure: security@citrate.ai
+
+Identity verification
+=====================
+src/identity/citrate-pqc-jws.ts and tests/fixtures/jws-dual-v1.json are
+verbatim from CitrateNetwork/citrate-pqc at 37b956ce7364836b508334784d7fcdda5264621a.
+Copyright 2026 Citrate Inc. Apache License 2.0.

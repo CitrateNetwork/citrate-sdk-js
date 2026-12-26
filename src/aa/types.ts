@@ -57,7 +57,7 @@ export interface RpcUserOperation {
 }
 
 /**
- * CitratePaymaster sponsorship categories. Encoded as the single byte
+ * @deprecated Legacy CitratePaymaster sponsorship categories. Encoded as the single byte
  * at offset 52 of `paymasterAndData` (right after the two packed
  * paymaster gas limits) — see
  * `citrate-chain/contracts/src/aa/paymaster/CitratePaymaster.sol`
@@ -73,9 +73,7 @@ export enum PaymasterCategory {
 }
 
 /**
- * The deployed Citrate AA stack on one chain. Canonical source:
- * `citrate-chain/contracts/addresses/40204.json` → `aaStack`, also
- * served by `auth.citrate.ai` (see `/aa/*`).
+ * @deprecated Kernel stack for legacy deployments only. Use AA_ADDRESSES on TOK1B.
  */
 export interface CitrateAaConfig {
   chainId: bigint;

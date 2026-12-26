@@ -1,13 +1,33 @@
+---
+created: 2026-12-26T23:16:00Z
+branch: feat/tok1b-sdk-20261226
+author: Citrate SDK maintainers and Codex
+status: candidate
+sprint: SDK-TOK1B
+---
+
 # @citratelabs/sdk
 
-The TypeScript/JavaScript SDK for the [Citrate Network](https://citrate.ai), an AI-native Layer-1 BlockDAG (chain id **40204**, native token **SALT**). One package covers the whole developer surface: chain reads and signed transactions, on-chain model deployment and inference, the OpenAI-compatible inference gateway, Citrate identity (OIDC + SIWE), the ERC-4337 embedded smart wallet, entitlements, and agent memory.
+> **Unpublished release candidate 0.6.0-rc.1.** The 0.5.0 npm release uses the earlier
+> network. Read the [migration notes](CHANGELOG.md) before switching.
 
-Tokenomics are not yet determined; see [docs.citrate.ai](https://docs.citrate.ai).
+Use this TypeScript and JavaScript SDK to read the [Citrate Network](https://citrate.ai)
+(TOK1B, chain ID **40204**, native token **SALT**), call the inference gateway, verify
+member sessions and integrate with deployed member accounts. Use Core for enrollment
+and recovery. Legacy signing and deployment helpers require a compatible development network.
 
-Works in Node.js (≥ 20) and the browser. Ships ESM, CommonJS and type declarations.
+Works in Node.js (≥ 20) for the base client. Dual verification and hybrid signing
+checks require a Node.js runtime with ML-DSA-65 support (24.7+). This build includes
+ES modules, CommonJS and type declarations. Browser support for these flows is unverified.
+
+From the candidate checkout, build a tarball and install that exact file in your app.
 
 ```bash
-npm install @citratelabs/sdk
+npm ci
+npm run build:publish
+npm pack --ignore-scripts
+# In your app directory
+npm install /path/to/citratelabs-sdk-0.6.0-rc.1.tgz
 ```
 
 ## Quickstart
@@ -38,11 +58,11 @@ Success prints one explicit result such as
 
 | Area | Import | Use it to |
 |---|---|---|
-| Chain client | `CitrateClient` | Read chain state, sign and send transactions, deploy models, run on-chain inference |
-| Streaming | `WebSocketClient` | Stream inference results and subscribe to model / marketplace events |
+| Chain client | `CitrateClient` | Read chain and model state. Direct deployment and inference require a compatible development network. |
+| Streaming | `WebSocketClient` | Subscribe to new heads and pending transaction events |
 | Inference gateway | `gateway.GatewayClient` | Call hosted models through an OpenAI-compatible API (`/v1/chat/completions`) |
-| Identity | `identity.*` | Sign users in with OIDC (PKCE) or Sign-In with Ethereum, verify ID tokens, predict a user's wallet address |
-| Embedded wallet | `aa.*` | Build, sign (passkey or EOA) and submit ERC-4337 user operations for a user's smart account |
+| Identity | `identity.*` | Sign users in with OIDC (PKCE) or Sign-In with Ethereum, verify paired ID tokens and read the member binding |
+| Embedded wallet | `aa.*` | Predict and inspect a PQAccount or integrate a custody adapter for member SALT transfers |
 | Entitlements | `entitlements.*` | Turn an identity claim into capabilities (`can(claim, 'gatewayKeys')`) |
 | Contract verification | `verifyContract`, `deployAndVerify` | Verify Solidity source on CitrateScan from forge or hardhat build-info, or deploy and verify in one call |
 | Memory | `memory.*` | Read and write agent memory on a citrate-memories gateway (REST or MCP) |
@@ -63,10 +83,10 @@ import { gateway, identity, aa, entitlements, memory } from '@citratelabs/sdk';
 ```ts
 const client = new CitrateClient({
   rpcUrl: ['https://rpc.citrate.ai', 'https://rpc-backup.example'], // array = automatic failover
-  privateKey: process.env.CITRATE_PRIVATE_KEY,
   timeout: 30_000,
   retries: 3,
 });
+await client.verifyNetwork();
 ```
 
 - **Failover.** Pass several RPC URLs and the client moves to the next one on a transport error (DNS, refused connection, timeout). A JSON-RPC error from a reachable node is a real answer and is returned, not retried.
@@ -77,33 +97,38 @@ Read methods: `getChainId()`, `getBalance(address?)`, `getNonce(address?)`, `get
 
 ### Models and on-chain inference
 
-Model operations go through the chain's AI precompiles and require a signer.
+Read models without a signer. The chain RPC and the hosted gateway have different model catalogs.
 
 ```ts
-import { CitrateClient, ModelType, AccessType } from '@citratelabs/sdk';
-
-const deployment = await client.deployModel(modelBytes, {
-  name: 'sentiment-v1',
-  modelType: ModelType.ONNX,
-  accessType: AccessType.PAID,
-  accessPrice: 10n ** 15n,   // wei per inference
-  encrypted: false,
-});
-
-const result = await client.inference({
-  modelId: deployment.modelId,
-  inputData: { text: 'Citrate is fast' },
-});
-console.log(result.outputData, result.txHash, result.gasUsed);
+const models = await client.listModels(undefined, 10);
+for (const model of models) {
+  const detail = await client.getModelInfo(model.modelId);
+  console.log(model.name, model.version, detail.usageStats.totalInferences);
+  if (detail.accessPolicy.type === 'payPerUse') {
+    console.log(detail.accessPolicy.fee.toString());
+  }
+}
 ```
 
-| Method | What it does |
-|---|---|
-| `deployModel(bytes, config)` | Hashes the model, optionally encrypts it, uploads it (IPFS if `ipfsApiUrl` is set, otherwise records the content hash), and sends a deploy transaction to the `INFERENCE_DEPLOY` precompile. Returns `modelId`, `txHash`, `ipfsHash`, `gasUsed`. |
-| `inference(request)` | Sends an inference transaction to the `INFERENCE_RUN` precompile and returns the output with its `txHash`. |
-| `batchInference(request)` | Runs several inputs against one model. |
-| `getModelInfo(modelId)` / `listModels(owner?, limit?)` | Read model metadata over JSON-RPC (`citrate_getModel`, `citrate_listModels`). |
-| `purchaseModelAccess(...)` | **Disabled on purpose.** It throws, because the chain has no access-purchase precompile yet. An earlier version sent buyer funds to a precompile that never granted access. |
+**Migrating from 0.5.** `listModels(owner?, limit?)` and `useModelList` now return
+`ModelSummary[]` with `modelId`, `owner`, `name` and a metadata version string.
+Use `getModelInfo(modelId)` or `useModelInfo` for the numeric state version, model hash,
+metadata, artifacts, access policy and usage. Read the fee only for a pay-per-use model.
+Replace `totalInferences` and `totalRevenue` with `usageStats.totalInferences` and
+`usageStats.totalFeesEarned`. The chain does not include a deployment timestamp or
+an encryption flag in this response. Missing models raise `ModelNotFoundError`.
+Malformed RPC results raise `INVALID_RPC_RESPONSE`.
+
+**Direct transactions.** TOK1B limits direct wallet transactions to account bootstrap and
+EntryPoint calls. `deployContract`, `deployModel`, `inference`, `batchInference` and direct
+compute refund claims reject this network with `NOT_ON_THIS_NETWORK` before a send or upload.
+Use the [inference gateway](#inference-gateway-openai-compatible) for hosted inference.
+`purchaseModelAccess` remains disabled on every network.
+
+On an explicitly selected development network that supports direct model writes,
+`deployModel(bytes, config)` uploads to IPFS when configured. Without `ipfsApiUrl` it returns
+a content hash and you must arrange storage separately. Use `inference(request)` for a single
+input or `batchInference(request)` for multiple inputs.
 
 **Encryption fails closed.** `encrypted: true` without a configured key refuses to upload rather than falling back to plaintext. Encrypted inference also requires `recipientPublicKey`.
 
@@ -115,17 +140,20 @@ console.log(result.outputData, result.txHash, result.gasUsed);
 import { WebSocketClient } from '@citratelabs/sdk';
 
 const ws = new WebSocketClient({ url: 'wss://rpc.citrate.ai/ws' });
+ws.on('subscription', ({ subscription, result }) => console.log(subscription, result));
 await ws.connect();
-await ws.startStreamingInference({
-  modelId,
-  inputData: { prompt: 'Explain GhostDAG' },
-  onPartialResult: (p) => process.stdout.write(String(p.outputData?.text ?? '')),
-  onComplete: (r) => console.log('\ndone', r.txHash),
-  onError: console.error,
-});
+const id = await ws.subscribe('newHeads');
+// When finished on this connection, await ws.unsubscribe(id) and call ws.disconnect().
 ```
 
-Also: `subscribeToModel(modelId)`, `unsubscribeFromModel(modelId)`, `subscribeToMarketplace()`, `sendMessage(method, params)`, `disconnect()`. The client reconnects automatically (`reconnectAttempts`, `reconnectInterval`).
+The default protocol uses `eth_subscribe` and `eth_unsubscribe` for `newHeads` and
+`newPendingTransactions`. Event delivery depends on the node feed. Subscription IDs are
+connection-specific. Register fresh subscriptions on each `connection` event if you enable
+automatic reconnect. The node currently has no delivery loop for log or sync subscriptions.
+
+**Migration.** The old `subscribeToModel`, `unsubscribeFromModel`, `subscribeToMarketplace`
+and `startStreamingInference` methods require `protocol: 'legacy'` and a server implementing
+those custom methods. They reject on the default socket. Use the gateway for inference.
 
 `WebSocketClient` uses the platform WebSocket on `globalThis.WebSocket`. Browsers and Node.js 22+ provide it. On Node.js 20, assign a WHATWG-compatible implementation to `globalThis.WebSocket` before `connect()`; without one, `connect()` rejects with a `CitrateError` that says so.
 
@@ -174,18 +202,22 @@ const hh = await loadBuildInfo('artifacts/contracts/MyContract.sol/MyContract.js
 await verifyContract({ chainId: 40204, address: '0xYourContractAddress', buildInfo: hh.buildInfo, contract: hh.contract! });
 ```
 
-`deployAndVerify` deploys the contract from the build-info through a `CitrateClient` with a
-private key, using the same signer path and genesis check as every other transaction. It then
-verifies the contract, passing the creation transaction hash. While the explorer has not indexed
-the new contract yet, it retries the submission.
+Use `verifyContract` for an existing deployment on TOK1B. `deployAndVerify` with
+`CitrateClient` needs a development network that permits direct contract creation and a
+matching explorer. It passes the creation hash to the explorer and retries while indexing.
 
 ```ts
 import { CitrateClient, deployAndVerify } from '@citratelabs/sdk';
 
-const client = new CitrateClient({ rpcUrl: 'https://rpc.citrate.ai', privateKey: process.env.DEPLOYER_KEY! });
+const devClient = new CitrateClient({
+  rpcUrl: 'http://127.0.0.1:8545',
+  privateKey: process.env.DEPLOYER_KEY!,
+  expectedGenesisHash: process.env.DEVNET_GENESIS!,
+});
 const { address, txHash, verification } = await deployAndVerify({
-  client,
-  chainId: 40204,
+  client: devClient,
+  chainId: await devClient.getChainId(),
+  explorerUrl: process.env.DEVNET_EXPLORER!,
   buildInfo,
   contract: 'src/MyContract.sol:MyContract',
   args: [7n, 'hello'], // ABI-encoded with the contract's ABI from the build-info
@@ -252,6 +284,7 @@ import { identity } from '@citratelabs/sdk';
 
 const id = new identity.IdentityClient({
   clientId: 'your-client-id',
+  pqPin: trustedBuildPin, // first-party apps provision this independently of discovery
   redirectUri: 'https://yourapp.example/callback',
 });
 
@@ -267,22 +300,35 @@ const user = await id.userInfo(tokens.accessToken);
 
 - **Sign-In with Ethereum:** `const { nonce } = await id.siweChallenge()` → `identity.buildSiweMessage({ address, nonce })` → have the wallet sign it → `id.siweVerify({ message, signature })`. The result is `{ kind: 'redirect', redirectTo }` inside an OIDC login (navigate there to finish) or `{ kind: 'token', idToken, claims }` when the authority allows the headless grant.
 - **Refresh:** `refresh(refreshToken, tokens.claims.sub)`. A refreshed ID token for a different `sub` is refused.
-- **Verify an ID token yourself:** `identity.verifyIdToken(token, { issuer, audience, jwks, nonce })`. It checks signature, issuer, audience, `typ`, required `exp`/`iat`, expiry and nonce, and throws `IdTokenError` on any failure.
-- **Smart-wallet address:** `identity.predictWalletAddress(userId)` computes the user's counterfactual wallet offline. `identity.verifyWalletAddressOnChain(userId, provider)` confirms it against the on-chain factory and throws if they differ. Convert a Citrate user id with `identity.uuidToUserId(uuid)`.
+- First-party clients require `pqPin` from trusted application configuration. Each pin is `kid:base64urlPublicKey`. During rotation supply two comma-separated pins. Keep `tokens.pqSignature` paired with its exact ID token after login and refresh. A missing pin for a known first-party audience, an empty pin or an invalid pair stops the flow.
+- For independent verification, pass `identity.verifyIdToken(token, { issuer, audience, jwks, nonce, pqPin, pqSignature })`. Ordinary third-party OIDC clients can omit both PQ fields for RS256.
+- With authorization, read the binding via `id.pqAccount(tokens.accessToken)` and faucet state via `id.starterSaltStatus(tokens.accessToken)`. Neither call changes account state.
 
-### Embedded smart wallet (ERC-4337)
+### Member accounts on TOK1B
 
-Every Citrate user has one smart account (ERC-4337 v0.7, Kernel v3) at the same address on every surface. `aa` provides the pieces to act from it:
+```ts
+import { aa } from '@citratelabs/sdk';
 
-1. `uuidToUserId(citrateUserId)` → 32-byte user id
-2. `predictWalletAddress(factory, walletImpl, userId)` → the account address
-3. First operation only: request a deploy permit from `auth.citrate.ai/aa/enroll-validator`, then `encodeDeployFor` + `packInitCode` → `initCode`
-4. `encodeExecuteSingle` / `encodeExecuteBatch` → `callData`; read the nonce from the EntryPoint
-5. `buildPackedUserOp` + `packCitratePaymasterAndData` → the operation; `getUserOpHash` → its hash
-6. `signUserOpWithPasskey` (WebAuthn P-256) or `signUserOpWithEoa` → signature
-7. `new aa.BundlerClient()` → `sendUserOperation`, then `waitForUserOperationReceipt`
+const predicted = aa.deriveMemberAccount(publicKey, cosigner);
+const current = await aa.inspectMemberAccount(services.chain, publicKey, cosigner);
+```
 
-Account recovery: `guardianRecoveryDigest`, `packGuardianSignatures`, `buildRotateSignerCall`. The bundler defaults to `aa.CITRATE_BUNDLER_URL` (`https://bundler.citrate.ai/rpc`) and accepts a `bk_` API key.
+Supply a hex ML-DSA-65 public key, its ECDSA cosigner address and trusted RPC transports.
+Prediction uses the initial configuration. It cannot establish ownership or deployment.
+The chain, bundler and sponsor transports must preserve the supplied headers, reject
+redirects, use authenticated HTTPS as appropriate and return the JSON-RPC result or throw.
+
+`aa.sendMemberTransfer(services, custody, { publicKey, cosigner, to, value })` supports
+only native SALT in base units between deployed member accounts with an unchanged
+sender configuration. The custody adapter checks pending operations, obtains explicit
+approval for the displayed operation, returns both signatures and atomically records
+the pending hash before broadcast. Keep keys in custody. A submitted or unresolved
+result requires reconciliation. Check `aa.memberReceipt(services.bundler, pending)`
+and reconcile against chain state before clearing the journal. Never retry blindly.
+
+Use Core for initial deployment, account binding, rotation, recovery and arbitrary calls.
+UUID-based prediction, Kernel permits, passkey and EOA validators are legacy paths.
+Their factories are absent from the TOK1B address book.
 
 ### Entitlements
 
@@ -304,7 +350,11 @@ Typed clients for a [citrate-memories](https://github.com/CitrateNetwork/citrate
 ```ts
 import { memory } from '@citratelabs/sdk';
 
-const mem = new memory.MemoryClient({ origin: 'https://mem-gateway.example.com', idToken });
+if (!tokens.pqSignature) throw new Error('Missing verified identity signature');
+const mem = new memory.MemoryClient({
+  origin: 'https://mem-gateway.example.com', // use your trusted gateway
+  session: { idToken: tokens.idToken, pqSignature: tokens.pqSignature },
+});
 const org = mem.org('my-org');
 
 await org.recall({ repo: 'my-agent' });
@@ -353,13 +403,17 @@ Block explorer: <https://explorer.citrate.ai>. Maintainers refresh the artifact 
 
 ### Network guard
 
-Several networks share chain id 40204 (r1005, r1006, r1007 and TOK1B, the live one since 2026-12-11), so the chain id alone can't tell whether an RPC has the contracts in the address book. Before `CitrateClient` sends a transaction, and before `identity.verifyWalletAddressOnChain` or `compute.ComputeRefunds` use a book address, the SDK reads block 0 from the RPC and throws `WrongNetworkError` (code `WRONG_NETWORK`) unless its hash is `EXPECTED_GENESIS_HASH`. With several RPC URLs every endpoint is checked, since a transaction is broadcast to all of them. Call `client.verifyNetwork()` to check up front. For another network pass `expectedGenesisHash: '0x…'`; for a local dev chain pass `expectedGenesisHash: null`.
+Several networks share chain id 40204 (r1005, r1006, r1007 and TOK1B, the live one since 2026-12-11), so the chain id alone can't tell whether an RPC has the contracts in the address book. Before `CitrateClient` sends a transaction, and before `identity.verifyWalletAddressOnChain` or `compute.ComputeRefunds` use a book address, the SDK reads block 0 from the RPC and throws `WrongNetworkError` (code `WRONG_NETWORK`) unless its hash is `EXPECTED_GENESIS_HASH`. With several RPC URLs every endpoint is checked, since a transaction is broadcast to all of them. Call `client.verifyNetwork()` to check up front. Pin a different network with `expectedGenesisHash: '0x…'`. On local dev chains, `expectedGenesisHash: null` skips the read pin. Every direct write still checks block zero on every RPC, requires matching hashes and refuses TOK1B. Compute refund claims now require access to a provider with `getBlock(0)` even with custom addresses.
 
 The address book is the TOK1B book. A contract that existed only on an earlier network has no entry in it, and a helper that needs one throws `NotOnThisNetworkError` (code `NOT_ON_THIS_NETWORK`) before any RPC call instead of using an old address. Today that covers `identity.predictWalletAddress` and `identity.verifyWalletAddressOnChain` with the book defaults (TOK1B has no CitrateWalletFactory; member accounts there are PQ accounts, which this SDK does not build yet) and `compute.ComputeRefunds` with the book defaults (no ComputeMarketplace or ComputePoolTraining). `requireBookAddress(group, name)` gives the same check for your own code.
 
 ### Precompiles
 
-`PRECOMPILE_ADDRESSES` and `CHAIN_PRECOMPILES` are generated from citrate-chain (`core/execution/src/precompiles/mod.rs` and the `precompiles` block of `contracts/addresses/r1006/40204.json`) by `npm run sync-precompiles -- --chain ../citrate-chain`; `npm run verify:precompiles` fails on drift. Groups: `pure` and `agent` are bridged into the EVM; `hosted` is the node-served inference family. The agent precompiles are active from genesis on 40204. Legacy keys kept for compatibility: `MODEL`, `ARTIFACT`, `GOVERNANCE` (node state precompiles at `0x…1000`, `0x…1002`, `0x…1003`), `INFERENCE_DEPLOY`/`RUN`/`BATCH`/`METADATA`/`BENCHMARK`/`ENCRYPT` (aliases of the `MODEL_*` keys), and `INFERENCE_VERIFY` (`0x…0104`, retired on chain and always rejects; use `INFERENCE_PROOF_VERIFY`).
+`CHAIN_PRECOMPILES` describes TOK1B. Check the network with `verifyNetwork()` before using this table. The EVM bridge includes the `pure`, `agent` and `pq` groups. The `hosted` group lists inference addresses from the root book. A listing alone does not mean a direct transaction is permitted.
+
+**Migration.** TOK1B adds `MLDSA65_VERIFY` (`0x0123`) and `STARK_VERIFY` (`0x0131`). It retires `INFERENCE_PROOF_VERIFY` (`0x0108`) and `FOLD_COMMD_VERIFY` (`0x0130`), which are removed from the exported address map. STARK verification requires a different proof format. `PRECOMPILE_ADDRESSES` retains the legacy state keys `MODEL`, `ARTIFACT`, `GOVERNANCE`, the hosted inference aliases and the deprecated `INFERENCE_VERIFY` (`0x0104`), which always rejects.
+
+Run `npm run sync-precompiles -- --chain ../citrate-chain` to regenerate the table from the chain's precompile arrays, agent activation pin, compiled TOK1B genesis and `contracts/addresses/40204.json`. Run `npm run verify:precompiles` to check for drift.
 
 <!-- precompiles:begin (generated by `npm run sync-precompiles`; do not edit) -->
 | Key | Address | Group | Name | In book |
@@ -371,7 +425,6 @@ The address book is the TOK1B book. A contract that existed only on an earlier n
 | `MODEL_BENCHMARK` | `0x0000000000000000000000000000000000000105` | hosted | ModelBenchmark | yes |
 | `MODEL_ENCRYPTION` | `0x0000000000000000000000000000000000000106` | hosted | ModelEncryption | yes |
 | `TENSOR_COMMIT` | `0x0000000000000000000000000000000000000107` | pure | TensorCommit | yes |
-| `INFERENCE_PROOF_VERIFY` | `0x0000000000000000000000000000000000000108` | pure | InferenceProofVerify | yes |
 | `MERKLE_VERIFY_TENSOR` | `0x0000000000000000000000000000000000000109` | pure | MerkleVerifyTensor | yes |
 | `TENSOR_MATMUL_Q16` | `0x000000000000000000000000000000000000010a` | pure | TensorMatmulQ16 | yes |
 | `TENSOR_DOT_Q16` | `0x000000000000000000000000000000000000010b` | pure | TensorDotQ16 | yes |
@@ -386,7 +439,8 @@ The address book is the TOK1B book. A contract that existed only on an earlier n
 | `ED25519_VERIFY` | `0x0000000000000000000000000000000000000120` | pure | Ed25519Verify | yes |
 | `MEMORY_ANCHOR_VERIFY` | `0x0000000000000000000000000000000000000121` | agent | MemoryAnchorVerify | no |
 | `AGENT_OPS` | `0x0000000000000000000000000000000000000122` | agent | AgentOps | no |
-| `FOLD_COMMD_VERIFY` | `0x0000000000000000000000000000000000000130` | pure | FoldCommdVerify | no |
+| `MLDSA65_VERIFY` | `0x0000000000000000000000000000000000000123` | pq | Mldsa65Verify | yes |
+| `STARK_VERIFY` | `0x0000000000000000000000000000000000000131` | pq | StarkVerify | yes |
 | `X402_EIP712_VERIFY` | `0x0000000000000000000000000000000000000200` | pure | X402Eip712Verify | yes |
 | `X402_TRANSFER_AUTH_VERIFY` | `0x0000000000000000000000000000000000000201` | pure | X402TransferAuthVerify | yes |
 | `X402_BATCH_PAYMENT_VERIFY` | `0x0000000000000000000000000000000000000202` | pure | X402BatchPaymentVerify | yes |
@@ -400,9 +454,9 @@ Every SDK error extends `CitrateError`: `NetworkError`, `WrongNetworkError`, `Au
 
 Read this section before generating code against this package.
 
-- **Entry points.** Chain: `CitrateClient`. Hosted inference: `gateway.GatewayClient`. Sign-in: `identity.IdentityClient`. Smart-account transactions: `aa.*` + `aa.BundlerClient`. Memory: `memory.MemoryClient` / `memory.ByomMemoryClient`. `GatewayClient` and the other module clients are **not** top-level exports; import the namespace (`import { gateway } from '@citratelabs/sdk'`).
+- **Entry points.** Chain: `CitrateClient`. Hosted inference: `gateway.GatewayClient`. Sign-in: `identity.IdentityClient`. Member transfers use `aa.sendMemberTransfer` with an explicit custody adapter. Memory: `memory.MemoryClient` / `memory.ByomMemoryClient`. `GatewayClient` and the other module clients are **not** top-level exports; import the namespace (`import { gateway } from '@citratelabs/sdk'`).
 - **Network.** Chain id is `40204`. Take RPC URLs, contract addresses and precompile addresses from the exported constants. Never hardcode an address.
-- **Calls that sign or spend** (need `privateKey`, cost gas): `deployModel`, `inference`, `batchInference`. Everything else on `CitrateClient` is a read.
+- **Direct signing** requires a compatible development network and a key. `deployContract`, `deployModel`, `inference` and `batchInference` refuse TOK1B.
 - **Deliberately disabled:** `purchaseModelAccess` always throws. Don't work around it.
 - **Fail-closed behavior is intentional.** An RPC whose block 0 is not `EXPECTED_GENESIS_HASH` is refused (`WrongNetworkError`), remote `http://` endpoints are refused, encryption never downgrades to plaintext, and a wallet address that doesn't match the on-chain factory throws. Surface these errors to the user; don't disable the checks.
 - **Credentials.** `privateKey`, `cgk_` gateway keys, `bk_` bundler keys, ID tokens and memory connect tokens are secrets. Read them from the environment and never log them.

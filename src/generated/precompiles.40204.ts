@@ -7,10 +7,11 @@
  * Sources (relative to the citrate-chain checkout):
  *   core/execution/src/precompiles/mod.rs
  *   core/execution/src/agent_fork.rs
- *   contracts/addresses/r1006/40204.json
+ *   core/consensus/src/tok1b_cut.rs
+ *   contracts/addresses/40204.json
  */
 
-export type PrecompileGroup = 'hosted' | 'pure' | 'agent';
+export type PrecompileGroup = 'hosted' | 'pure' | 'agent' | 'pq';
 
 export interface ChainPrecompile {
   /** Book name (40204.json `precompiles`), or PascalCase of the chain const when the book lacks it. */
@@ -18,7 +19,7 @@ export interface ChainPrecompile {
   /** Key in PRECOMPILE_ADDRESSES / CHAIN_PRECOMPILE_ADDRESSES. */
   readonly key: string;
   readonly address: `0x${string}`;
-  /** 'pure' and 'agent' are bridged into REVM (mod.rs arrays); 'hosted' is the book-only inference family. */
+  /** 'pure', 'agent' and 'pq' are bridged into REVM. 'hosted' identifies the book-only inference family. */
   readonly group: PrecompileGroup;
   readonly bridged: boolean;
   /** In force from the first block after the 40204 genesis. */
@@ -32,7 +33,8 @@ export interface ChainPrecompile {
 
 export const CHAIN_PRECOMPILE_SOURCE = {
   chainId: 40204,
-  files: ['core/execution/src/precompiles/mod.rs', 'core/execution/src/agent_fork.rs', 'contracts/addresses/r1006/40204.json'],
+  genesisHash: '0xe369690404ecbcaeeeca7e9706ee0398e25c8d35e49c9752ff3fa94fdcdff82e',
+  files: ['core/execution/src/precompiles/mod.rs', 'core/execution/src/agent_fork.rs', 'core/consensus/src/tok1b_cut.rs', 'contracts/addresses/40204.json'],
   agentForkChainPin: 0,
   agentForkActivationHeight: 0,
 } as const;
@@ -45,7 +47,6 @@ export const CHAIN_PRECOMPILES: readonly ChainPrecompile[] = [
   { name: 'ModelBenchmark', key: 'MODEL_BENCHMARK', address: '0x0000000000000000000000000000000000000105', group: 'hosted', bridged: false, activeFromGenesis: true, chainConst: null, inBook: true, note: null },
   { name: 'ModelEncryption', key: 'MODEL_ENCRYPTION', address: '0x0000000000000000000000000000000000000106', group: 'hosted', bridged: false, activeFromGenesis: true, chainConst: null, inBook: true, note: null },
   { name: 'TensorCommit', key: 'TENSOR_COMMIT', address: '0x0000000000000000000000000000000000000107', group: 'pure', bridged: true, activeFromGenesis: true, chainConst: 'verify::addresses::TENSOR_COMMIT', inBook: true, note: null },
-  { name: 'InferenceProofVerify', key: 'INFERENCE_PROOF_VERIFY', address: '0x0000000000000000000000000000000000000108', group: 'pure', bridged: true, activeFromGenesis: true, chainConst: 'verify::addresses::INFERENCE_PROOF_VERIFY', inBook: true, note: null },
   { name: 'MerkleVerifyTensor', key: 'MERKLE_VERIFY_TENSOR', address: '0x0000000000000000000000000000000000000109', group: 'pure', bridged: true, activeFromGenesis: true, chainConst: 'verify::addresses::MERKLE_VERIFY_TENSOR', inBook: true, note: null },
   { name: 'TensorMatmulQ16', key: 'TENSOR_MATMUL_Q16', address: '0x000000000000000000000000000000000000010a', group: 'pure', bridged: true, activeFromGenesis: true, chainConst: 'compute::addresses::TENSOR_MATMUL_Q16', inBook: true, note: null },
   { name: 'TensorDotQ16', key: 'TENSOR_DOT_Q16', address: '0x000000000000000000000000000000000000010b', group: 'pure', bridged: true, activeFromGenesis: true, chainConst: 'compute::addresses::TENSOR_DOT_Q16', inBook: true, note: null },
@@ -60,7 +61,8 @@ export const CHAIN_PRECOMPILES: readonly ChainPrecompile[] = [
   { name: 'Ed25519Verify', key: 'ED25519_VERIFY', address: '0x0000000000000000000000000000000000000120', group: 'pure', bridged: true, activeFromGenesis: true, chainConst: 'ed25519::ED25519_VERIFY', inBook: true, note: null },
   { name: 'MemoryAnchorVerify', key: 'MEMORY_ANCHOR_VERIFY', address: '0x0000000000000000000000000000000000000121', group: 'agent', bridged: true, activeFromGenesis: true, chainConst: 'memory_anchor::MEMORY_ANCHOR_VERIFY', inBook: false, note: null },
   { name: 'AgentOps', key: 'AGENT_OPS', address: '0x0000000000000000000000000000000000000122', group: 'agent', bridged: true, activeFromGenesis: true, chainConst: 'agent_ops::AGENT_OPS', inBook: false, note: null },
-  { name: 'FoldCommdVerify', key: 'FOLD_COMMD_VERIFY', address: '0x0000000000000000000000000000000000000130', group: 'pure', bridged: true, activeFromGenesis: true, chainConst: 'commd_fold_verify::FOLD_COMMD_VERIFY', inBook: false, note: 'citrate-chain#170; feature-gated verifier' },
+  { name: 'Mldsa65Verify', key: 'MLDSA65_VERIFY', address: '0x0000000000000000000000000000000000000123', group: 'pq', bridged: true, activeFromGenesis: true, chainConst: 'mldsa65::MLDSA65_VERIFY', inBook: true, note: null },
+  { name: 'StarkVerify', key: 'STARK_VERIFY', address: '0x0000000000000000000000000000000000000131', group: 'pq', bridged: true, activeFromGenesis: true, chainConst: 'stark_verify::STARK_VERIFY', inBook: true, note: 'B21: hash-based STARK verify, same gate' },
   { name: 'X402Eip712Verify', key: 'X402_EIP712_VERIFY', address: '0x0000000000000000000000000000000000000200', group: 'pure', bridged: true, activeFromGenesis: true, chainConst: 'x402::addresses::EIP712_VERIFY', inBook: true, note: null },
   { name: 'X402TransferAuthVerify', key: 'X402_TRANSFER_AUTH_VERIFY', address: '0x0000000000000000000000000000000000000201', group: 'pure', bridged: true, activeFromGenesis: true, chainConst: 'x402::addresses::TRANSFER_AUTH_VERIFY', inBook: true, note: null },
   { name: 'X402BatchPaymentVerify', key: 'X402_BATCH_PAYMENT_VERIFY', address: '0x0000000000000000000000000000000000000202', group: 'pure', bridged: true, activeFromGenesis: true, chainConst: 'x402::addresses::BATCH_PAYMENT_VERIFY', inBook: true, note: null },
@@ -74,7 +76,6 @@ export const CHAIN_PRECOMPILE_ADDRESSES = {
   MODEL_BENCHMARK: '0x0000000000000000000000000000000000000105',
   MODEL_ENCRYPTION: '0x0000000000000000000000000000000000000106',
   TENSOR_COMMIT: '0x0000000000000000000000000000000000000107',
-  INFERENCE_PROOF_VERIFY: '0x0000000000000000000000000000000000000108',
   MERKLE_VERIFY_TENSOR: '0x0000000000000000000000000000000000000109',
   TENSOR_MATMUL_Q16: '0x000000000000000000000000000000000000010a',
   TENSOR_DOT_Q16: '0x000000000000000000000000000000000000010b',
@@ -89,7 +90,8 @@ export const CHAIN_PRECOMPILE_ADDRESSES = {
   ED25519_VERIFY: '0x0000000000000000000000000000000000000120',
   MEMORY_ANCHOR_VERIFY: '0x0000000000000000000000000000000000000121',
   AGENT_OPS: '0x0000000000000000000000000000000000000122',
-  FOLD_COMMD_VERIFY: '0x0000000000000000000000000000000000000130',
+  MLDSA65_VERIFY: '0x0000000000000000000000000000000000000123',
+  STARK_VERIFY: '0x0000000000000000000000000000000000000131',
   X402_EIP712_VERIFY: '0x0000000000000000000000000000000000000200',
   X402_TRANSFER_AUTH_VERIFY: '0x0000000000000000000000000000000000000201',
   X402_BATCH_PAYMENT_VERIFY: '0x0000000000000000000000000000000000000202',

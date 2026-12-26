@@ -15,7 +15,7 @@ import { WebSocketClient } from '../../src/client/WebSocketClient';
 type Sent = { method: string; params: any[] };
 
 function harness(): { client: WebSocketClient; sent: Sent[] } {
-  const client = new WebSocketClient({ url: 'ws://127.0.0.1:1' });
+  const client = new WebSocketClient({ url: 'ws://127.0.0.1:1', protocol: 'legacy' });
   const sent: Sent[] = [];
   (client as any).isConnected = () => true;
   (client as any).sendMessage = async (method: string, params: any[]) => {
