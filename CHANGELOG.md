@@ -37,7 +37,9 @@ release may carry breaking changes when a security fix requires them.
   the caller supplies for a network that has those contracts.
 - Move member integrations to `aa.deriveMemberAccount`, `aa.inspectMemberAccount` and the
   custody-based SALT transfer and receipt helpers. Keep enrollment and recovery in Core.
-  The legacy Kernel path remains for compatible deployments only.
+  On TOK1B, `IdentityClient.requestDeployPermit` now rejects with `NotOnThisNetworkError`
+  before contacting Identity. The permit request remains available only with a legacy
+  Kernel address book.
 - Supply an optional `{ chain, fromBlock, toBlock }` to `aa.memberReceipt` for
   bounded on-chain recovery when the bundler receipt is unavailable. The new
   form distinguishes chain and bundler evidence. Two-argument calls are unchanged.

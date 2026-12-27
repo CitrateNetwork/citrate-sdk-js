@@ -356,7 +356,9 @@ that this transfer succeeded or failed.
 
 Use Core for initial deployment, account binding, rotation, recovery and arbitrary calls.
 UUID-based prediction, Kernel permits, passkey and EOA validators are legacy paths.
-Their factories are absent from the TOK1B address book.
+Their factories are absent from the TOK1B address book. On TOK1B the deprecated
+`IdentityClient.requestDeployPermit` rejects with `NotOnThisNetworkError` before
+sending any request to Identity. Use `id.pqAccount(tokens.accessToken)` to read an existing binding.
 
 ### Entitlements
 

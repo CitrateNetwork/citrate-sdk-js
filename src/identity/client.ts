@@ -12,6 +12,7 @@ import { FEDERATION_CONTRACT } from '../generated/contract';
 import { resolveCapabilities, normalizeTier, type CapabilitySet, type Tier } from '../entitlements/capabilities';
 import { createPkce, type Pkce } from './pkce';
 import { verifyIdToken, type IdTokenClaims, type Jwk } from './jwt';
+import { NotOnThisNetworkError } from '../utils/network';
 import { enforceTransportSecurity } from '../utils/transport';
 import { firstPartyAudiences } from './audience';
 import { parsePins } from './citrate-pqc-jws';
@@ -430,7 +431,7 @@ export class IdentityClient {
   }
 
   /**
-   * @deprecated Kernel only. Request a factory deploy permit for the embedded wallet (authenticated).
+   * @deprecated Legacy Kernel only. TOK1B throws NotOnThisNetworkError before any HTTP request.
    * POST /aa/enroll-validator — the authority signs with its identity-signer; the SDK never signs.
    * The returned permit is what the user includes in the CitrateWalletFactory.deployFor call.
    */
@@ -438,6 +439,14 @@ export class IdentityClient {
     opts: { userId: string; initData: string; expiresAt: number },
     accessToken: string,
   ): Promise<DeployPermit> {
+    // Identity's PQ stack retires enrollment even if a book retains legacy addresses for reads.
+    const { schemaVersion, chain, aaStack } = FEDERATION_CONTRACT;
+    if (schemaVersion !== 1 || chain.bookKind === 'tok1b' ||
+        !isHexString(aaStack.CitrateWalletFactory, 20) || !isHexString(aaStack.CitrateWallet, 20)) {
+      throw new NotOnThisNetworkError(
+        'Kernel enrollment is unavailable on this network. Use Core for PQAccount enrollment.',
+      );
+    }
     return (await this.postJson(`${ID.issuer}/aa/enroll-validator`, opts, accessToken)) as DeployPermit;
   }
 

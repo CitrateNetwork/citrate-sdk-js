@@ -8,6 +8,7 @@ import { generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import { FEDERATION_CONTRACT } from '../../src/generated/contract';
 import { IdentityClient, type FetchLike } from '../../src/identity/client';
 import type { Jwk } from '../../src/identity/jwt';
+import { NotOnThisNetworkError } from '../../src/utils/network';
 
 const ID = FEDERATION_CONTRACT.identity;
 const CLIENT_ID = 'third-party-test-app';
@@ -52,7 +53,6 @@ function makeFetch(userinfoBody: Record<string, unknown>): FetchLike {
     // SJS-B-007: the ID token carries the nonce the exchange asserts ('no').
     if (url === discovery.token_endpoint) return ok({ id_token: idToken({ nonce: 'no' }), access_token: 'at-1', refresh_token: 'rt-1' });
     if (url === discovery.userinfo_endpoint) return ok(userinfoBody);
-    if (url === `${ID.issuer}/aa/enroll-validator`) return ok({ digest: '0xd1', signature: '0x51', factory: 'f' });
     return Promise.resolve({ ok: false, status: 404, json: async () => ({}), text: async () => 'not found' });
   };
 }
@@ -142,12 +142,48 @@ describe('IdentityClient.userInfo — normalized capabilities', () => {
 });
 
 describe('IdentityClient.requestDeployPermit', () => {
-  it('returns an authority-signed deploy permit', async () => {
-    const client = new IdentityClient({ clientId: CLIENT_ID, redirectUri: 'x', fetch: makeFetch({}) });
-    const permit = await client.requestDeployPermit(
-      { userId: '0x' + '42'.repeat(32), initData: '0xabcd', expiresAt: 1_780_000_000 },
-      'at-1',
-    );
+  const request = { userId: '0x' + '42'.repeat(32), initData: '0xabcd', expiresAt: 1_780_000_000 };
+  const kernel = {
+    CitrateWalletFactory: '0x6ee3b59099c9c812cdf1c9e7e6ff166b2558434c',
+    CitrateWallet: '0x2d742b98d867fc7363f530dd6d756622e4eb768d',
+  } as const;
+  afterEach(() => { jest.restoreAllMocks(); });
+
+  it.each([false, true])('refuses TOK1B before transport even with legacy addresses (%s)', async (aliases) => {
+    if (aliases) jest.replaceProperty(FEDERATION_CONTRACT, 'aaStack', { ...FEDERATION_CONTRACT.aaStack, ...kernel });
+    const fetch = jest.fn(makeFetch({}));
+    const client = new IdentityClient({ clientId: CLIENT_ID, redirectUri: 'x', fetch });
+    await expect(client.requestDeployPermit(request, 'at-1')).rejects.toBeInstanceOf(NotOnThisNetworkError);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  function useLegacyBook() {
+    // The r1007 schema predates chain.bookKind.
+    const chain = { ...FEDERATION_CONTRACT.chain };
+    chain.genesisHash = '0xcf68634502b4fca1e977ac8dd35aa006bb40c04208d5cd55f1c2b508bba96631';
+    Reflect.deleteProperty(chain, 'bookKind');
+    jest.replaceProperty(FEDERATION_CONTRACT, 'schemaVersion', 1);
+    jest.replaceProperty(FEDERATION_CONTRACT, 'chain', chain);
+    jest.replaceProperty(FEDERATION_CONTRACT, 'aaStack', { ...FEDERATION_CONTRACT.aaStack, ...kernel });
+    jest.replaceProperty(ID, 'issuer', 'https://legacy.example');
+  }
+
+  it.each(['CitrateWalletFactory', 'CitrateWallet'])('refuses a legacy book missing %s', async (name) => {
+    useLegacyBook();
+    Reflect.deleteProperty(FEDERATION_CONTRACT.aaStack, name);
+    const fetch = jest.fn(makeFetch({}));
+    const client = new IdentityClient({ clientId: CLIENT_ID, redirectUri: 'x', fetch });
+    await expect(client.requestDeployPermit(request, 'at-1')).rejects.toBeInstanceOf(NotOnThisNetworkError);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('returns a permit only with a legacy book and issuer', async () => {
+    useLegacyBook();
+    const fetch = jest.fn(() => ok({ digest: '0xd1', signature: '0x51' }));
+    const client = new IdentityClient({ clientId: CLIENT_ID, redirectUri: 'x', fetch });
+    const permit = await client.requestDeployPermit(request, 'at-1');
+    expect(fetch).toHaveBeenCalledWith('https://legacy.example/aa/enroll-validator',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify(request) }));
     expect(permit.digest).toBe('0xd1');
     expect(permit.signature).toBe('0x51');
   });
