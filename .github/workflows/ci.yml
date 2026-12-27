@@ -135,4 +135,4 @@ jobs:
           node-version: 24
       - run: npm ci --ignore-scripts
       - name: Verify dual identity and member operations on an ML-DSA runtime
-        run: npm test -- --runInBand --runTestsByPath tests/unit/identity_tok1b.test.ts tests/unit/member_account.test.ts
+        run: npm test -- --runInBand --runTestsByPath tests/unit/identity_tok1b.test.ts tests/unit/member_account.test.ts tests/unit/member_receipt.test.ts

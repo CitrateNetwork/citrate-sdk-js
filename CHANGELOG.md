@@ -38,6 +38,9 @@ release may carry breaking changes when a security fix requires them.
 - Move member integrations to `aa.deriveMemberAccount`, `aa.inspectMemberAccount` and the
   custody-based SALT transfer and receipt helpers. Keep enrollment and recovery in Core.
   The legacy Kernel path remains for compatible deployments only.
+- Supply an optional `{ chain, fromBlock, toBlock }` to `aa.memberReceipt` for
+  bounded on-chain recovery when the bundler receipt is unavailable. The new
+  form distinguishes chain and bundler evidence. Two-argument calls are unchanged.
 - Pass a trusted `pqPin` for first-party Identity. Retain the paired `pqSignature` on refresh
   and supply the verified pair to Memory. Dual verification requires Node 24.7+ with ML-DSA.
 - `listModels` returns summaries. Use `getModelInfo` for state and usage. Use Ethereum

@@ -328,6 +328,32 @@ the pending hash before broadcast. Keep keys in custody. A submitted or unresolv
 result requires reconciliation. Check `aa.memberReceipt(services.bundler, pending)`
 and reconcile against chain state before clearing the journal. Never retry blindly.
 
+To recover a receipt after a missing response, pass an inclusive range of up to 1,000
+blocks from the trusted chain. Record the block height near submission for this purpose.
+If you already know the accepting height, set both bounds to that height.
+
+```ts
+const receipt = await aa.memberReceipt(services.bundler, pending, {
+  chain: services.chain,
+  fromBlock: submissionHeight, // bigint
+  toBlock: lastHeightToCheck,  // bigint
+});
+```
+
+With these options, a result has `source: 'bundler'` or `source: 'chain'`. A null
+bundler result, a lookup denial (RPC code `-32001`), upstream unavailability
+(`-32003`) or a recognized timeout or connection failure triggers a single chain
+lookup. Preserve numeric RPC error codes on thrown errors. Malformed replies and
+explicit drops propagate to the caller. Without the options, only the bundler is
+queried and the original result shape is unchanged.
+
+The chain lookup checks the network and genesis, the exact sponsored EntryPoint
+event, the operation in the bundle and the transaction's position in the accepting
+block. Check `receipt.success` even if the transaction succeeded. Inclusion can
+precede finality. If the result is `null`, keep the journal entry pending and check
+another range as needed. Neither a changed nonce nor an unavailable receipt proves
+that this transfer succeeded or failed.
+
 Use Core for initial deployment, account binding, rotation, recovery and arbitrary calls.
 UUID-based prediction, Kernel permits, passkey and EOA validators are legacy paths.
 Their factories are absent from the TOK1B address book.

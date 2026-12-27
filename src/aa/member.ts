@@ -16,6 +16,8 @@ import {
   toQuantity,
   verifyMessage,
 } from 'ethers';
+import { checkNetwork, quantity, record } from './memberRpc';
+import { fromChain, lookupUnavailable } from './memberReceipt';
 import { FEDERATION_CONTRACT } from '../generated/contract';
 import type { Address, Hex, PackedUserOperation } from './types';
 import { buildPackedUserOp, getUserOpHash, packUint128Pair, toRpcUserOperation } from './userop';
@@ -74,6 +76,13 @@ export interface MemberServices {
   sponsor: MemberRpc;
 }
 
+/** A single inclusive range on the caller's trusted TOK1B RPC. Maximum 1,000 blocks. */
+export interface MemberReceiptRecovery {
+  chain: MemberRpc;
+  fromBlock: bigint;
+  toBlock: bigint;
+}
+
 export interface PendingTransfer {
   sender: Address;
   nonce: Hex;
@@ -104,26 +113,6 @@ export interface MemberCustody {
   /** Atomically persist public facts before send. Return false if this account is already reserved.
    * Release only after reconciling receipt, nonce or expiry against the chain. */
   reserve(pending: Readonly<PendingTransfer>): Promise<boolean>;
-}
-
-function record(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid service result');
-  return value as Record<string, unknown>;
-}
-
-function quantity(v: unknown): bigint {
-  if (typeof v !== 'string' || !/^0x[0-9a-fA-F]{1,64}$/.test(v)) throw new Error('Invalid RPC quantity');
-  return BigInt(v);
-}
-
-async function checkNetwork(chain: MemberRpc) {
-  const [network, block] = await Promise.all([
-    chain('eth_chainId', []),
-    chain('eth_getBlockByNumber', ['0x0', false]),
-  ]);
-  if (quantity(network) !== BigInt(chainId) || record(block).hash !== genesisHash) {
-    throw new Error('Expected the pinned TOK1B genesis');
-  }
 }
 
 function codeMatches(code: unknown): boolean {
@@ -346,12 +335,19 @@ export async function sendMemberTransfer(
   return { ...pending, state: 'unresolved' as const };
 }
 
-/** Look up the exact submitted operation. Null means no confirmed outcome yet. */
-export async function memberReceipt(bundler: MemberRpc, pending: PendingTransfer) {
-  const raw = await bundler('eth_getUserOperationReceipt', [pending.userOpHash]);
-  if (raw === null) return null;
+function parseBundlerReceipt(raw: unknown, pending: PendingTransfer, checkMetadata: boolean) {
   const r = record(raw);
   const tx = record(r.receipt);
+  if (
+    checkMetadata &&
+    ((r.entryPoint !== undefined &&
+      (!isHexString(r.entryPoint, 20) || getAddress(r.entryPoint) !== getAddress(EntryPoint))) ||
+      (r.paymaster !== undefined &&
+        (!isHexString(r.paymaster, 20) || getAddress(r.paymaster) !== getAddress(Paymaster))) ||
+      (tx.to !== undefined && (!isHexString(tx.to, 20) || getAddress(tx.to) !== getAddress(EntryPoint))) ||
+      (tx.status !== undefined && quantity(tx.status) !== 1n))
+  )
+    throw new Error('Invalid member receipt metadata');
   if (
     r.userOpHash !== pending.userOpHash ||
     typeof r.sender !== 'string' ||
@@ -367,4 +363,52 @@ export async function memberReceipt(bundler: MemberRpc, pending: PendingTransfer
     success: r.success,
     block: quantity(tx.blockNumber),
   };
+}
+
+type Receipt = ReturnType<typeof parseBundlerReceipt>;
+type SourcedReceipt = Receipt & { source: 'bundler' | 'chain' };
+
+/** Look up the exact operation with optional bounded recovery from the TOK1B EntryPoint.
+ * Without options, preserve the bundler result shape and errors. With options, the
+ * source identifies the evidence. Null leaves the journal pending. Never resubmits. */
+export function memberReceipt(
+  bundler: MemberRpc,
+  pending: PendingTransfer,
+  recovery: MemberReceiptRecovery,
+): Promise<SourcedReceipt | null>;
+export function memberReceipt(bundler: MemberRpc, pending: PendingTransfer): Promise<Receipt | null>;
+export async function memberReceipt(
+  bundler: MemberRpc,
+  pending: PendingTransfer,
+  recovery?: MemberReceiptRecovery,
+) {
+  const { sender, nonce, userOpHash, validUntil } = pending;
+  const expected = { sender, nonce, userOpHash, validUntil };
+  const range = recovery && { ...recovery };
+  if (range) {
+    const { fromBlock, toBlock } = range;
+    if (
+      typeof fromBlock !== 'bigint' ||
+      typeof toBlock !== 'bigint' ||
+      fromBlock < 0n ||
+      toBlock < fromBlock ||
+      toBlock - fromBlock >= 1000n ||
+      toBlock >= 1n << 64n
+    )
+      throw new Error('Expected a range of 1 to 1000 blocks');
+    if (!isHexString(expected.userOpHash, 32) || !isHexString(expected.sender, 20))
+      throw new Error('Invalid pending operation');
+    getAddress(expected.sender);
+    quantity(expected.nonce);
+  }
+  let raw: unknown;
+  try {
+    raw = await bundler('eth_getUserOperationReceipt', [expected.userOpHash]);
+  } catch (error) {
+    if (!range || !lookupUnavailable(error)) throw error;
+    return fromChain(expected, range);
+  }
+  if (raw === null) return range ? fromChain(expected, range) : null;
+  const receipt = parseBundlerReceipt(raw, expected, Boolean(range));
+  return range ? { ...receipt, source: 'bundler' as const } : receipt;
 }
