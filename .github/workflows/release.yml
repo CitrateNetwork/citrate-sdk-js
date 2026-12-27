@@ -68,6 +68,8 @@ jobs:
       # the job graph is edited later.
       - name: Re-assert publish-name + registry gate
         run: node scripts/check-publish-names.mjs
+      - name: Check release versions and select the npm channel
+        run: node scripts/release-channel.mjs >> "$GITHUB_ENV"
       - name: Install dependencies
         run: npm ci
       - name: Build publish artifact
@@ -83,11 +85,11 @@ jobs:
           if npm view "$NAME@$VER" version >/dev/null 2>&1; then
             echo "$NAME@$VER already published; skipping."
           else
-            npm publish --access public --provenance --loglevel verbose
+            npm publish --access public --provenance --tag "$NPM_DIST_TAG" --loglevel verbose
           fi
       # The deprecated compatibility shim re-exports @citratelabs/sdk. Skips
-      # cleanly if its version is already on the registry, so it only goes out
-      # when compat/citrate-js/package.json bumps. --provenance is explicit:
+      # cleanly if its version is already on the registry, so a retry can finish
+      # an interrupted two-package release. --provenance is explicit:
       # this subdirectory does not read the repo-root .npmrc.
       - name: Publish deprecated shim (@citratelabs/citrate-js)
         working-directory: compat/citrate-js
@@ -97,5 +99,5 @@ jobs:
           if npm view "$NAME@$VER" version >/dev/null 2>&1; then
             echo "$NAME@$VER already published; skipping."
           else
-            npm publish --access public --provenance --loglevel verbose
+            npm publish --access public --provenance --tag "$NPM_DIST_TAG" --loglevel verbose
           fi

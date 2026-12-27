@@ -16,7 +16,7 @@
  * network access.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -188,5 +188,60 @@ describe('workflow actions are pinned to commit SHAs', () => {
     const refs = [...text.matchAll(/^\s*(?:-\s*)?uses:\s*(\S+)/gm)].map((m) => m[1]!);
     const unpinned = refs.filter((r) => !r.startsWith('./') && !/@[0-9a-f]{40}$/.test(r));
     expect(unpinned).toEqual([]);
+  });
+});
+
+describe('SDK and compatibility release channels', () => {
+  const script = join(repoRoot, 'scripts', 'release-channel.mjs');
+
+  function channel(version: string, ref = 'refs/heads/main', shimVersion = version, pin = version) {
+    const dir = mkdtempSync(join(tmpdir(), 'sdk-channel-'));
+    try {
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ version }));
+      mkdirSync(join(dir, 'compat', 'citrate-js'), { recursive: true });
+      writeFileSync(
+        join(dir, 'compat', 'citrate-js', 'package.json'),
+        JSON.stringify({
+          version: shimVersion,
+          dependencies: { '@citratelabs/sdk': pin },
+        }),
+      );
+      return execFileSync(process.execPath, [script], {
+        cwd: dir,
+        env: { ...process.env, GITHUB_REF: ref },
+        encoding: 'utf8',
+        stdio: 'pipe',
+      }).trim();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test.each([
+    ['0.6.0-rc.1', 'rc'],
+    ['0.6.0-beta.2', 'next'],
+    ['0.6.0', 'latest'],
+    ['0.6.0+build-2', 'latest'],
+  ])('%s selects %s for both a tag and a manual run', (version, tag) => {
+    expect(channel(version)).toBe('NPM_DIST_TAG=' + tag);
+    expect(channel(version, 'refs/tags/v' + version)).toBe('NPM_DIST_TAG=' + tag);
+  });
+
+  test('rejects an unrelated tag or a mismatched shim before publication', () => {
+    expect(() => channel('0.6.0-rc.1', 'refs/tags/v0.6.0')).toThrow();
+    expect(() => channel('0.6.0', undefined, '0.5.0')).toThrow();
+    expect(() => channel('0.6.0', undefined, undefined, '^0.6.0')).toThrow();
+  });
+
+  test('both publish steps explicitly use the selected channel', () => {
+    const text = jobs(release)['publish'] ?? '';
+    const publishLines = text.split('\n').filter((line) => /^\s*npm publish\b/.test(line));
+    const selectAt = text.indexOf('node scripts/release-channel.mjs >> "$GITHUB_ENV"');
+    expect(selectAt).toBeGreaterThanOrEqual(0);
+    expect(publishLines).toHaveLength(2);
+    for (const line of publishLines) {
+      expect(text.indexOf(line)).toBeGreaterThan(selectAt);
+      expect(line).toContain('--tag "$NPM_DIST_TAG"');
+    }
   });
 });
