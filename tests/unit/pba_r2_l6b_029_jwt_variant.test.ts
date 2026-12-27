@@ -8,7 +8,7 @@ import { generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import { IdTokenError, verifyIdToken, type Jwk } from '../../src/identity/jwt';
 
 const ISS = 'https://auth.citrate.ai';
-const AUD = 'citrate-core';
+const AUD = 'third-party-test-app';
 const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const JWKS: Jwk[] = [{ ...(publicKey.export({ format: 'jwk' }) as Jwk), kid: 'k' }];
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');

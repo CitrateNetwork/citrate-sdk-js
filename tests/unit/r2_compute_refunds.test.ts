@@ -31,6 +31,7 @@ function runner(owed: bigint) {
   return {
     calls,
     sent,
+    async getBlock() { return { hash: '0x' + '55'.repeat(32) }; },
     async call(tx: Tx) {
       calls.push(tx);
       return word(owed);

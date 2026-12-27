@@ -7,7 +7,7 @@
  *   - identity   `citrate-identity/src/aa/predict.ts` (viem)
  *   - Rust       `citrate-chain/wallet-aa/src/address.rs`
  *
- * Data source for the pinned test vectors: the LIVE factory on chain
+ * Data source for the pinned test vectors: the legacy factory on chain
  * 40204 (`0xd951…FD57`, `predictAddress` via eth_call) — see
  * `tests/unit/aa_address.test.ts`.
  */

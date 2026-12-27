@@ -12,8 +12,11 @@ import { FEDERATION_CONTRACT } from '../generated/contract';
 import { resolveCapabilities, normalizeTier, type CapabilitySet, type Tier } from '../entitlements/capabilities';
 import { createPkce, type Pkce } from './pkce';
 import { verifyIdToken, type IdTokenClaims, type Jwk } from './jwt';
+import { NotOnThisNetworkError } from '../utils/network';
 import { enforceTransportSecurity } from '../utils/transport';
-import { getAddress } from 'ethers';
+import { firstPartyAudiences } from './audience';
+import { parsePins } from './citrate-pqc-jws';
+import { getAddress, isHexString } from 'ethers';
 
 export class IdentityError extends Error {
   constructor(message: string, readonly status?: number) {
@@ -22,7 +25,7 @@ export class IdentityError extends Error {
   }
 }
 
-export type FetchLike = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => Promise<{
+export type FetchLike = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string; redirect?: 'error' }) => Promise<{
   ok: boolean;
   status: number;
   json: () => Promise<unknown>;
@@ -30,6 +33,9 @@ export type FetchLike = (url: string, init?: { method?: string; headers?: Record
 }>;
 
 export interface IdentityClientConfig {
+  /** First-party apps must supply their trusted build-time identity key pin.
+   * Requires ML-DSA support in Node 24.7+. Omit only for conventional third-party OIDC. */
+  pqPin?: string | undefined;
   clientId: string;
   redirectUri: string;
   /** Defaults to the artifact scope set. */
@@ -57,6 +63,8 @@ interface Discovery {
 
 export interface TokenSet {
   idToken: string;
+  /** Detached signature returned only with an ID token verified under a trusted pin. */
+  readonly pqSignature?: string;
   accessToken: string;
   refreshToken?: string;
   claims: IdTokenClaims;
@@ -77,7 +85,7 @@ export interface UserInfo {
 /** Result of `siweVerify` (PBA-L3a-012). */
 export type SiweVerifyResult =
   | { kind: 'redirect'; address: string; method: string; redirectTo: string }
-  | { kind: 'token'; address: string; method: string; idToken: string; claims: IdTokenClaims };
+  | { kind: 'token'; address: string; method: string; idToken: string; readonly pqSignature?: string; claims: IdTokenClaims };
 
 /** citrate-identity rejects an Expiration Time more than 24 h out (MAX_SIWE_EXPIRATION_MS). */
 const SIWE_MAX_TTL_SECONDS = 24 * 60 * 60;
@@ -150,12 +158,18 @@ const ID = FEDERATION_CONTRACT.identity;
 export class IdentityClient {
   private readonly fetch: FetchLike;
   private readonly scopes: string[];
+  private readonly pqPin: string | undefined;
   private discovery?: Discovery;
   private jwksCache?: Jwk[];
 
   constructor(private readonly config: IdentityClientConfig) {
     const f = config.fetch ?? (globalThis.fetch as unknown as FetchLike | undefined);
     if (!f) throw new IdentityError('no fetch implementation available; pass config.fetch');
+    if (firstPartyAudiences.has(config.clientId) || 'pqPin' in config) {
+      const pin = config.pqPin;
+      parsePins(pin);
+      this.pqPin = pin;
+    }
     this.fetch = f;
     this.scopes = config.scopes ?? ID.scopes;
   }
@@ -182,11 +196,14 @@ export class IdentityClient {
   /** Build the /auth URL. Pure once PKCE is created; the verifier stays with the caller. */
   authorizeUrl(opts: { state: string; nonce: string; pkce?: Pkce; scopes?: string[] }): { url: string; pkce: Pkce } {
     const pkce = opts.pkce ?? createPkce();
+    const scopes = opts.scopes ?? this.scopes;
     const params = new URLSearchParams({
       client_id: this.config.clientId,
       redirect_uri: this.config.redirectUri,
       response_type: 'code',
-      scope: (opts.scopes ?? this.scopes).join(' '),
+      scope: scopes.join(' '),
+      // Identity requires explicit consent before issuing a refresh token.
+      ...(scopes.includes('offline_access') ? { prompt: 'consent' } : {}),
       state: opts.state,
       nonce: opts.nonce,
       code_challenge: pkce.challenge,
@@ -267,22 +284,31 @@ export class IdentityClient {
     return tokens;
   }
 
-  private async finishTokens(
-    tok: { id_token: string; access_token: string; refresh_token?: string },
-    nonce?: string,
-  ): Promise<TokenSet> {
+  private async verifiedIdentity(idToken: string, detached: unknown, nonce?: string) {
     const jwks = await this.getJwks();
-    const claims = verifyIdToken(tok.id_token, {
-      issuer: ID.issuer,
-      audience: this.config.clientId,
-      jwks,
+    let pqSignature: string | undefined;
+    if (this.pqPin) {
+      if (typeof detached !== 'string' || !detached) {
+        throw new IdentityError('Missing detached identity signature');
+      }
+      pqSignature = detached;
+    }
+    const claims = verifyIdToken(idToken, {
+      issuer: ID.issuer, audience: this.config.clientId, jwks,
+      ...(pqSignature ? { pqSignature, pqPin: this.pqPin } : {}),
       ...(nonce !== undefined ? { nonce } : {}),
     });
+    return { idToken, claims, ...(pqSignature !== undefined ? { pqSignature } : {}) };
+  }
+
+  private async finishTokens(
+    tok: { id_token: string; access_token: string; refresh_token?: string; citrate_pq_sig?: unknown },
+    nonce?: string,
+  ): Promise<TokenSet> {
     return {
-      idToken: tok.id_token,
+      ...await this.verifiedIdentity(tok.id_token, tok.citrate_pq_sig, nonce),
       accessToken: tok.access_token,
       ...(tok.refresh_token !== undefined ? { refreshToken: tok.refresh_token } : {}),
-      claims,
     };
   }
 
@@ -332,9 +358,8 @@ export class IdentityClient {
       return { kind: 'redirect', address, method, redirectTo: body['redirectTo'] };
     }
     if (typeof body['id_token'] === 'string') {
-      const jwks = await this.getJwks();
-      const claims = verifyIdToken(body['id_token'], { issuer: ID.issuer, audience: this.config.clientId, jwks });
-      return { kind: 'token', address, method, idToken: body['id_token'], claims };
+      const identity = await this.verifiedIdentity(body['id_token'], body['citrate_pq_sig']);
+      return { kind: 'token', address, method, ...identity };
     }
     throw new IdentityError('siweVerify: authority response has neither redirectTo nor id_token');
   }
@@ -365,8 +390,48 @@ export class IdentityClient {
     };
   }
 
+  /** Read the bound PQAccount from Identity. Confirm deployment independently on chain. */
+  async pqAccount(accessToken: string) {
+    const view = await this.memberView('/aa/pq-account', accessToken);
+    const { chainId, account, factory, deployed, configHash, factoryData, warnings } = view;
+    if (chainId !== FEDERATION_CONTRACT.chain.chainId || typeof factory !== 'string' ||
+        factory.toLowerCase() !== FEDERATION_CONTRACT.aaStack.PQAccountFactory.toLowerCase() ||
+        !isHexString(account, 20) || !isHexString(configHash, 32) || !isHexString(factoryData, true) ||
+        factoryData.length < 10 || typeof deployed !== 'boolean' || !Array.isArray(warnings) ||
+        !warnings.every(w => typeof w === 'string')) throw new IdentityError('Invalid PQ account binding');
+    return { chainId, account, factory, deployed, configHash, factoryData, warnings: warnings as string[] };
+  }
+
+  /** Read starter SALT eligibility. GET never claims or retries a transfer. */
+  async starterSaltStatus(accessToken: string) {
+    const view = await this.memberView('/faucet/starter', accessToken);
+    const { state, amountWei, period, nextEligibleAt, account, userOpHash, txHash } = view;
+    const states = ['eligible', 'not_verified', 'no_account', 'account_not_active', 'not_member',
+      'pending', 'sent', 'refused', 'paused', 'empty'];
+    if (typeof state !== 'string' || !states.includes(state) || typeof amountWei !== 'string' ||
+        !/^[1-9][0-9]{0,38}$/.test(amountWei) || (period !== undefined && period !== 'once' && period !== 'daily') ||
+        (account !== undefined && !isHexString(account, 20)) || (userOpHash !== undefined && !isHexString(userOpHash, 32)) ||
+        ((txHash !== undefined || state === 'sent') && !isHexString(txHash, 32)) ||
+        (nextEligibleAt !== undefined && (typeof nextEligibleAt !== 'string' ||
+          !/(Z|[+-][0-9]{2}:[0-9]{2})$/.test(nextEligibleAt) || !Number.isFinite(Date.parse(nextEligibleAt))))) {
+      throw new IdentityError('Invalid starter SALT status');
+    }
+    return { state, amountWei, period, nextEligibleAt, account, userOpHash, txHash };
+  }
+
+  private async memberView(route: '/aa/pq-account' | '/faucet/starter', accessToken: string) {
+    if (!accessToken?.trim()) throw new IdentityError('Member access token required');
+    const response = await this.fetch(ID.issuer + route, {
+      method: 'GET', redirect: 'error', headers: { authorization: `Bearer ${accessToken}` },
+    });
+    if (!response.ok) throw new IdentityError(`GET ${route} failed: ${response.status}`, response.status);
+    const view = await response.json();
+    if (!view || typeof view !== 'object' || Array.isArray(view)) throw new IdentityError('Invalid member view');
+    return view as Record<string, unknown>;
+  }
+
   /**
-   * Request a factory deploy permit for the embedded wallet (authenticated).
+   * @deprecated Legacy Kernel only. TOK1B throws NotOnThisNetworkError before any HTTP request.
    * POST /aa/enroll-validator — the authority signs with its identity-signer; the SDK never signs.
    * The returned permit is what the user includes in the CitrateWalletFactory.deployFor call.
    */
@@ -374,6 +439,14 @@ export class IdentityClient {
     opts: { userId: string; initData: string; expiresAt: number },
     accessToken: string,
   ): Promise<DeployPermit> {
+    // Identity's PQ stack retires enrollment even if a book retains legacy addresses for reads.
+    const { schemaVersion, chain, aaStack } = FEDERATION_CONTRACT;
+    if (schemaVersion !== 1 || chain.bookKind === 'tok1b' ||
+        !isHexString(aaStack.CitrateWalletFactory, 20) || !isHexString(aaStack.CitrateWallet, 20)) {
+      throw new NotOnThisNetworkError(
+        'Kernel enrollment is unavailable on this network. Use Core for PQAccount enrollment.',
+      );
+    }
     return (await this.postJson(`${ID.issuer}/aa/enroll-validator`, opts, accessToken)) as DeployPermit;
   }
 
@@ -382,7 +455,7 @@ export class IdentityClient {
     return this.getJson(`${ID.issuer}/aa/validators?userId=${encodeURIComponent(userId)}`);
   }
 
-  /** GET /aa/guardians — the caller's stored guardian nomination + Kernel initConfig (Bearer). */
+  /** @deprecated Kernel only. GET /aa/guardians — the caller's stored guardian nomination + Kernel initConfig (Bearer). */
   async guardianConfig(accessToken: string): Promise<unknown> {
     return this.getJson(`${ID.issuer}/aa/guardians`, accessToken);
   }

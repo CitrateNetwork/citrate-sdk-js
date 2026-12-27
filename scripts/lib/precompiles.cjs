@@ -3,10 +3,11 @@
  * Precompile table builder (shared by scripts/sync-precompiles.mjs and the unit tests).
  *
  * Inputs, all from citrate-chain:
- *   core/execution/src/precompiles/mod.rs   PURE_PRECOMPILE_ADDRESSES + AGENT_FORK_PRECOMPILE_ADDRESSES
+ *   core/execution/src/precompiles/mod.rs   pure, agent, PQ and TOK1B retirement arrays
  *                                           (each element line ends with `// 0xNNNN`)
  *   core/execution/src/agent_fork.rs        AGENT_PRECOMPILES_PINS (the 40204 activation pin)
- *   contracts/addresses/r1006/40204.json    `precompiles` block (book name -> padded address; carries
+ *   core/consensus/src/tok1b_cut.rs         compiled chain id and genesis
+ *   contracts/addresses/40204.json          `precompiles` block (book name -> padded address; carries
  *                                           the hosted inference family 0x0100-0x0106, not bridged)
  *
  * Every parse failure throws. A generator that silently drops an entry is worse than no generator.
@@ -17,15 +18,13 @@ const CHAIN_ID = 40204;
 const PATHS = {
   modRs: 'core/execution/src/precompiles/mod.rs',
   agentForkRs: 'core/execution/src/agent_fork.rs',
-  book: 'contracts/addresses/r1006/40204.json',
+  cutRs: 'core/consensus/src/tok1b_cut.rs',
+  book: 'contracts/addresses/40204.json',
 };
 
 /**
- * Release policy for the agent precompile fork on 40204: active from genesis on the
- * 2026-10-05 reroll (owner decision, `Some(0)`). Height 0 means the fork applies to every block
- * after genesis. If the chain source pins a different height, the build fails so the two cannot
- * disagree silently; while the chain source still says `None` (pre-release branch) this policy
- * value is used and the generated source block records `agentForkChainPin: null`.
+ * The release pins the agent precompiles to Some(0), active from the first block.
+ * None means the fork is unscheduled and cannot produce this table.
  */
 const AGENT_FORK_ACTIVATION_HEIGHT = 0;
 
@@ -55,7 +54,7 @@ function toName(key) {
 
 /**
  * Parse `pub const <arrayName>: [[u8; 20]; N] = [ ... ];` from mod.rs text.
- * Each element line must look like `module::path::CONST_NAME, // 0xNNNN optional note`.
+ * Standard Ethereum addresses in the retired array use the tuple field `standard::CONST.0`.
  */
 function parsePrecompileArray(src, arrayName) {
   const re = new RegExp(
@@ -69,7 +68,7 @@ function parsePrecompileArray(src, arrayName) {
     const line = raw.trim();
     if (line === '' || line.startsWith('//')) continue;
     const em = line.match(
-      /^([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*,\s*\/\/\s*0x([0-9A-Fa-f]{1,40})\b\s*(.*)$/,
+      /^([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)(?:\.0)?\s*,\s*\/\/\s*0x([0-9A-Fa-f]{1,40})\b\s*(.*)$/,
     );
     if (!em) throw new Error(`${arrayName}: unparseable element line: ${line}`);
     const path = em[1];
@@ -106,21 +105,35 @@ function parseAgentForkPin(src, chainId) {
   return m[1] === 'None' ? null : Number(m[2]);
 }
 
-/**
- * Merge the two arrays and the book block into one table, sorted by address.
- * group: 'hosted' (book only, not bridged into REVM), 'pure' (PURE_PRECOMPILE_ADDRESSES),
- * 'agent' (AGENT_FORK_PRECOMPILE_ADDRESSES).
- */
-function buildTable({ modRs, agentForkRs, book }) {
+/** Several networks reuse 40204. Only the final TOK1B cut enables the PQ and retirement rules. */
+function checkNetwork(cutRs, book) {
   if (book.chainId !== CHAIN_ID) throw new Error(`book chainId ${book.chainId}, expected ${CHAIN_ID}`);
+  if (book.bookKind !== 'tok1b' || book.placeholder !== false || !/^pub const PLACEHOLDER: bool = false;/m.test(cutRs)) {
+    throw new Error('expected a final TOK1B root book and network cut');
+  }
+  const chainId = cutRs.match(/^pub const CHAIN_ID: u64 = (\d+);/m);
+  const hash = cutRs.match(/^pub const GENESIS: \[u8; 32\] = \[([^\]]+)\];/m);
+  const bytes = hash?.[1].trim().replace(/,$/, '').split(/\s*,\s*/);
+  if (Number(chainId?.[1]) !== CHAIN_ID || bytes?.length !== 32 || !bytes.every((b) => /^0x[\da-fA-F]{2}$/.test(b))) {
+    throw new Error('cannot read TOK1B chain id and genesis from tok1b_cut.rs');
+  }
+  const genesis = '0x' + bytes.map((b) => b.slice(2)).join('').toLowerCase();
+  if (book.genesisHash !== genesis) throw new Error('root book genesis differs from tok1b_cut.rs');
+}
+
+/** Apply the TOK1B bridge selection before merging the book-only hosted inference family. */
+function buildTable({ modRs, agentForkRs, cutRs, book }) {
+  checkNetwork(cutRs, book);
   if (!book.precompiles || typeof book.precompiles !== 'object') throw new Error('book has no `precompiles` block');
 
   const pure = parsePrecompileArray(modRs, 'PURE_PRECOMPILE_ADDRESSES');
   const agent = parsePrecompileArray(modRs, 'AGENT_FORK_PRECOMPILE_ADDRESSES');
+  const pq = parsePrecompileArray(modRs, 'PQ_PRECOMPILE_ADDRESSES');
+  const retired = new Set(parsePrecompileArray(modRs, 'TOK1B_RETIRED_PRECOMPILE_ADDRESSES').map((e) => e.address));
   const chainPin = parseAgentForkPin(agentForkRs, CHAIN_ID);
-  if (chainPin !== null && chainPin !== AGENT_FORK_ACTIVATION_HEIGHT) {
+  if (chainPin !== AGENT_FORK_ACTIVATION_HEIGHT) {
     throw new Error(
-      `agent_fork.rs pins 40204 at Some(${chainPin}), but this SDK release ships the agent precompiles ` +
+      `agent_fork.rs pins 40204 at ${chainPin ?? 'None'}, but this SDK release ships the agent precompiles ` +
         `active from genesis (Some(${AGENT_FORK_ACTIVATION_HEIGHT})). Reconcile before regenerating.`,
     );
   }
@@ -128,6 +141,7 @@ function buildTable({ modRs, agentForkRs, book }) {
   const bookByAddress = new Map();
   for (const [name, addr] of Object.entries(book.precompiles)) {
     const a = padAddress(addr);
+    if (retired.has(a)) throw new Error(`book lists retired TOK1B address ${a}`);
     if (bookByAddress.has(a)) throw new Error(`book precompiles: duplicate address ${a}`);
     bookByAddress.set(a, name);
   }
@@ -135,9 +149,13 @@ function buildTable({ modRs, agentForkRs, book }) {
   const entries = [];
   const used = new Set();
   const push = (group, e) => {
+    if (retired.has(e.address)) return;
     if (used.has(e.address)) throw new Error(`address ${e.address} appears in more than one array`);
     used.add(e.address);
     const bookName = bookByAddress.get(e.address);
+    if (group === 'pq' && (!bookName || toKey(bookName) !== e.key)) {
+      throw new Error(`PQ precompile ${e.key} missing or mismatched in root book`);
+    }
     entries.push({
       name: bookName ?? toName(e.key),
       key: e.key,
@@ -152,8 +170,12 @@ function buildTable({ modRs, agentForkRs, book }) {
   };
   for (const e of pure) push('pure', e);
   for (const e of agent) push('agent', e);
+  for (const e of pq) push('pq', e);
   for (const [address, name] of bookByAddress) {
     if (used.has(address)) continue;
+    if (address < padAddress('100') || address > padAddress('106') || address === padAddress('104')) {
+      throw new Error(`book entry ${name} at ${address} is neither hosted inference nor bridged`);
+    }
     used.add(address);
     entries.push({
       name,
@@ -178,7 +200,8 @@ function buildTable({ modRs, agentForkRs, book }) {
   return {
     source: {
       chainId: CHAIN_ID,
-      files: [PATHS.modRs, PATHS.agentForkRs, PATHS.book],
+      genesisHash: book.genesisHash,
+      files: [PATHS.modRs, PATHS.agentForkRs, PATHS.cutRs, PATHS.book],
       agentForkChainPin: chainPin,
       agentForkActivationHeight: AGENT_FORK_ACTIVATION_HEIGHT,
     },
@@ -201,7 +224,7 @@ function renderTs(table) {
   for (const f of source.files) lines.push(` *   ${f}`);
   lines.push(' */');
   lines.push('');
-  lines.push("export type PrecompileGroup = 'hosted' | 'pure' | 'agent';");
+  lines.push("export type PrecompileGroup = 'hosted' | 'pure' | 'agent' | 'pq';");
   lines.push('');
   lines.push('export interface ChainPrecompile {');
   lines.push('  /** Book name (40204.json `precompiles`), or PascalCase of the chain const when the book lacks it. */');
@@ -209,7 +232,7 @@ function renderTs(table) {
   lines.push('  /** Key in PRECOMPILE_ADDRESSES / CHAIN_PRECOMPILE_ADDRESSES. */');
   lines.push('  readonly key: string;');
   lines.push('  readonly address: `0x${string}`;');
-  lines.push("  /** 'pure' and 'agent' are bridged into REVM (mod.rs arrays); 'hosted' is the book-only inference family. */");
+  lines.push("  /** 'pure', 'agent' and 'pq' are bridged into REVM. 'hosted' identifies the book-only inference family. */");
   lines.push('  readonly group: PrecompileGroup;');
   lines.push('  readonly bridged: boolean;');
   lines.push('  /** In force from the first block after the 40204 genesis. */');
@@ -223,6 +246,7 @@ function renderTs(table) {
   lines.push('');
   lines.push('export const CHAIN_PRECOMPILE_SOURCE = {');
   lines.push(`  chainId: ${source.chainId},`);
+  lines.push(`  genesisHash: ${q(source.genesisHash)},`);
   lines.push(`  files: [${source.files.map(q).join(', ')}],`);
   lines.push(`  agentForkChainPin: ${source.agentForkChainPin === null ? 'null' : source.agentForkChainPin},`);
   lines.push(`  agentForkActivationHeight: ${source.agentForkActivationHeight},`);

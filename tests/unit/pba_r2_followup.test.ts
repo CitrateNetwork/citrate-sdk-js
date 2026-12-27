@@ -11,9 +11,9 @@
  * 4. The deploy guard also refuses share-shaped values, not only known names.
  * 5. `verifyIdToken` refuses an `iat` in the future beyond the clock tolerance.
  */
+import { devClient } from '../fixtures/devClient';
 import { generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import { ethers } from 'ethers';
-import { CitrateClient } from '../../src/client/CitrateClient';
 import { KeyManager } from '../../src/crypto/KeyManager';
 import { assertNoKeyShareMaterial } from '../../src/crypto/shareGuard';
 import { splitSecretBytes } from '../../src/crypto/FiniteField';
@@ -105,7 +105,7 @@ describe('structural share guard', () => {
     expect(() => assertNoKeyShareMaterial(meta)).not.toThrow();
   });
   it('deployModel refuses a renamed share field before sending', async () => {
-    const client = new CitrateClient({ rpcUrl: 'http://127.0.0.1:8545', privateKey: OWNER });
+    const client = devClient({ rpcUrl: 'http://127.0.0.1:8545', expectedGenesisHash: null, privateKey: OWNER });
     const send = jest.fn();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (client as any).wallet.sendTransaction = send;

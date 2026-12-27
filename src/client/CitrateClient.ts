@@ -12,7 +12,7 @@ import {
   ModelDeployment,
   KeyShareEnvelope,
   ModelInfo,
-  ModelStats
+  ModelSummary
 } from '../types/Model';
 import {
   InferenceRequest,
@@ -20,7 +20,7 @@ import {
   BatchInferenceRequest,
   BatchInferenceResult
 } from '../types/Inference';
-import { CitrateError, ModelNotFoundError, InsufficientFundsError, ValidationError } from '../errors/CitrateError';
+import { CitrateError, ValidationError } from '../errors/CitrateError';
 import {
   validateInferenceRequest,
   validateModelConfig,
@@ -30,7 +30,8 @@ import {
 } from '../utils/validation';
 import { PRECOMPILE_ADDRESSES, SDK_VERSION } from '../utils/constants';
 import { enforceTransportSecurity } from '../utils/transport';
-import { assertGenesis, resolveExpectedGenesis } from '../utils/network';
+import { decodeModel, decodeModels, modelListParams } from './modelRpc';
+import { assertGenesis, assertDirectWriteAllowed, resolveExpectedGenesis } from '../utils/network';
 
 // SJS-B-003 (mirrors Python SPY-B-006): receipt log topics are keccak256 of the
 // event signature, NOT the ASCII hex of the event name. The pre-fix matcher
@@ -77,7 +78,8 @@ export interface CitrateClientConfig {
    * Block-0 hash the RPC must report before the client sends a transaction. Defaults to the
    * genesis of the vendored address book (`EXPECTED_GENESIS_HASH`, TOK1B today): r1005, r1006, r1007 and TOK1B
    * share chain id 40204, so the chain id alone cannot tell them apart. Pass another hash for
-   * a different network, or `null` to skip the check (a local dev chain).
+   * a different network, or `null` for an unpinned development chain.
+   * Direct writes still require all RPCs to report the same non-TOK1B block 0.
    */
   expectedGenesisHash?: string | null;
 }
@@ -102,7 +104,7 @@ export class CitrateClient {
   private readonly ipfsApiUrl: string | undefined;
   /** SJS-B / SPY-B-009 — opt-in to remote plaintext endpoints. */
   private readonly allowInsecureHttp: boolean;
-  /** Block-0 hash the RPC must report; null = no check. */
+  /** Block-0 pin. Even an unpinned direct write must check network capabilities. */
   private readonly expectedGenesis: string | null;
   /** Per-endpoint limit for the block-0 read (the configured request timeout). */
   private readonly timeoutMs: number;
@@ -216,8 +218,8 @@ export class CitrateClient {
   /**
    * Check that the RPC's block 0 is the expected genesis (see `expectedGenesisHash`). With
    * several RPC URLs every endpoint is checked, because a transaction is broadcast to all of
-   * them. Runs once per client; a failure is not cached. Called automatically before every
-   * transaction this client sends. Throws `WrongNetworkError` on another network, or when an
+   * them. Runs once per client; a failure is not cached. Writes independently recheck every
+   * endpoint and enforce the TOK1B transaction rules. Throws `WrongNetworkError` on another network, or when an
    * endpoint cannot return block 0 within the configured `timeout`.
    */
   async verifyNetwork(): Promise<void> {
@@ -230,6 +232,12 @@ export class CitrateClient {
       });
     }
     return this.networkCheck;
+  }
+
+  // Direct EOA deployment and native AI calls are rejected by tok1b_eoa::check.
+  // Never reuse the cached read-only check for a consequential operation.
+  private checkDirectWrite(operation: string): Promise<void> {
+    return assertDirectWriteAllowed(this.provider, this.expectedGenesis, operation, { timeoutMs: this.timeoutMs });
   }
 
   // Connection methods
@@ -280,7 +288,7 @@ export class CitrateClient {
     if (!/^0x[0-9a-fA-F]*$/.test(params.data) || params.data.length <= 2) {
       throw new ValidationError('deployContract: data must be non-empty 0x-prefixed hex');
     }
-    await this.verifyNetwork();
+    await this.checkDirectWrite('deployContract');
     const tx = await this.wallet.sendTransaction({
       data: params.data,
       ...(params.value !== undefined ? { value: params.value } : {}),
@@ -328,6 +336,7 @@ export class CitrateClient {
     // advertised bounds before any wallet/provider activity.
     validateModelData(modelData);
     validateModelConfig(config);
+    await this.checkDirectWrite('deployModel');
 
     // Convert to Uint8Array if needed
     const modelBytes = modelData instanceof ArrayBuffer
@@ -383,7 +392,7 @@ export class CitrateClient {
     assertPayloadHasNoKeyShareMaterial(wire);
 
     // Refuse another network (same chain id, different genesis) before anything is sent.
-    await this.verifyNetwork();
+    await this.checkDirectWrite('deployModel');
 
     // Deploy to blockchain — canonical INFERENCE_DEPLOY precompile from
     // constants (audit -004: no hardcoded address literals in the client).
@@ -423,6 +432,7 @@ export class CitrateClient {
     // SECREM-02 5.4 (audit CITRATE_SDK_JS-2026-05-31-003): enforce the
     // advertised bounds before any wallet/provider activity.
     validateInferenceRequest(request);
+    await this.checkDirectWrite('inference');
 
     // Prepare inference data
     let inputData: any = request.inputData;
@@ -455,8 +465,7 @@ export class CitrateClient {
 
     // Execute inference — canonical INFERENCE_RUN precompile from
     // constants (audit -004: no hardcoded address literals in the client).
-    // Refuse another network (same chain id, different genesis) before anything is sent.
-    await this.verifyNetwork();
+    if (request.encrypted) await this.checkDirectWrite('inference');
     const startTime = Date.now();
     const tx = await this.wallet.sendTransaction({
       to: PRECOMPILE_ADDRESSES.INFERENCE_RUN,
@@ -526,6 +535,9 @@ export class CitrateClient {
       validateInferenceRequest(probe);
     }
 
+    // Network policy errors apply to the entire batch, before per-input error capture.
+    if (request.inputs.length) await this.checkDirectWrite('batchInference');
+
     const results: InferenceResult[] = [];
     const errors: string[] = [];
     let totalGasUsed = 0n;
@@ -587,52 +599,15 @@ export class CitrateClient {
     };
   }
 
-  // Model information
+  /** Data source: citrate_getModel. Metadata and state have distinct versions. */
   async getModelInfo(modelId: string): Promise<ModelInfo> {
-    const response = await this.rpcCall('citrate_getModel', [modelId]);
-
-    if (!response) {
-      throw new ModelNotFoundError(`Model not found: ${modelId}`);
-    }
-
-    return {
-      modelId: response.modelId,
-      name: response.name,
-      description: response.description,
-      owner: response.owner,
-      modelType: response.modelType,
-      accessType: response.accessType,
-      accessPrice: BigInt(response.accessPrice),
-      encrypted: response.encrypted,
-      ipfsHash: response.ipfsHash,
-      deploymentTime: response.deploymentTime,
-      totalInferences: response.totalInferences,
-      totalRevenue: BigInt(response.totalRevenue),
-      metadata: response.metadata,
-      tags: response.tags
-    };
+    return decodeModel(await this.rpcCall('citrate_getModel', [modelId]), modelId);
   }
 
-  async listModels(owner?: string, limit: number = 100): Promise<ModelInfo[]> {
-    const params = owner ? [owner, limit] : [limit];
-    const response = await this.rpcCall('citrate_listModels', params);
-
-    return response.map((model: any) => ({
-      modelId: model.modelId,
-      name: model.name,
-      description: model.description,
-      owner: model.owner,
-      modelType: model.modelType,
-      accessType: model.accessType,
-      accessPrice: BigInt(model.accessPrice),
-      encrypted: model.encrypted,
-      ipfsHash: model.ipfsHash,
-      deploymentTime: model.deploymentTime,
-      totalInferences: model.totalInferences,
-      totalRevenue: BigInt(model.totalRevenue),
-      metadata: model.metadata,
-      tags: model.tags
-    }));
+  /** Data source: citrate_listModels. Fetch details separately with getModelInfo. */
+  async listModels(owner?: string, limit: number = 100): Promise<ModelSummary[]> {
+    const params = modelListParams(owner, limit);
+    return decodeModels(await this.rpcCall('citrate_listModels', params), params);
   }
 
   // Payment

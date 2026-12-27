@@ -6,6 +6,7 @@
  * forge 1.5.1 and hardhat-verify 2.1.3 sent to a recording server, and the build-info files were
  * written by those tools' compilers (see the README there).
  */
+import { devClient } from '../fixtures/devClient';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { readFileSync } from 'node:fs';
@@ -742,7 +743,7 @@ describe('deployAndVerify', () => {
 
   /** A CitrateClient with a key whose wallet.sendTransaction is replaced by a test-only fake. */
   function clientWithReceipt(wait: (confirms?: number, timeout?: number) => Promise<unknown>, timeouts?: { receiptTimeoutMs?: number }) {
-    const client = new sdk.CitrateClient({
+    const client = devClient({
       rpcUrl: 'http://127.0.0.1:1',
       expectedGenesisHash: null,
       privateKey: '0x' + '11'.repeat(32),

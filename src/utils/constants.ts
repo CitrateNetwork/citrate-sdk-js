@@ -19,7 +19,7 @@ import {
 // was hardcoded `citrate-js-sdk/0.1.0` while the package shipped 0.2.0, so
 // server-side telemetry attributed traffic to a version that had not shipped for
 // two releases). Keep in lockstep with package.json `version`.
-export const SDK_VERSION = '0.5.0';
+export const SDK_VERSION = '0.6.0-rc.1';
 
 // Network constants — chainId 40204 is permanent (PR #8396); the literal is
 // kept for type-narrowing, and guarded to equal the artifact below.
@@ -56,20 +56,17 @@ export const MEMBERSHIP_ADDRESSES = FEDERATION_CONTRACT.membership;
 // Named application contracts (ModelRegistry, ComputePool, …) — from the artifact.
 export const CONTRACT_ADDRESSES = FEDERATION_CONTRACT.contracts;
 
-// Precompile table carried in the federation artifact (book names, e.g. `InferenceProofVerify`).
+// Precompile table carried in the federation artifact (book names, e.g. `Mldsa65Verify`).
 // It mirrors the `precompiles` block of citrate-chain's 40204.json, which does not list every
 // bridged precompile; PRECOMPILE_ADDRESSES below is the complete set.
 export const PRECOMPILES = FEDERATION_CONTRACT.precompiles;
 
-// Every chain precompile, generated from citrate-chain by `npm run sync-precompiles`
-// (core/execution/src/precompiles/mod.rs PURE_PRECOMPILE_ADDRESSES + AGENT_FORK_PRECOMPILE_ADDRESSES,
-// plus the 40204.json `precompiles` block for the hosted inference family). Each entry carries its
-// group ('hosted' | 'pure' | 'agent'), whether it is bridged into the EVM, and whether it is active
-// from genesis. `npm run verify:precompiles` fails if this drifts from the chain.
+// TOK1B precompiles from citrate-chain's pure, agent and PQ arrays, excluding retired addresses.
+// The root address book supplies the hosted inference family. Regenerate with `npm run sync-precompiles`.
 export { CHAIN_PRECOMPILES, CHAIN_PRECOMPILE_SOURCE };
 export type { ChainPrecompile, PrecompileGroup } from '../generated/precompiles.40204';
 
-// Precompile addresses by key. Generated keys (e.g. INFERENCE_PROOF_VERIFY, LORA_APPLY, AGENT_OPS)
+// Precompile addresses by key. Generated keys (e.g. MLDSA65_VERIFY, LORA_APPLY, AGENT_OPS)
 // come straight from CHAIN_PRECOMPILE_ADDRESSES; the keys spelled out below predate the generator
 // and are kept so existing callers keep working.
 export const PRECOMPILE_ADDRESSES = {
@@ -88,7 +85,7 @@ export const PRECOMPILE_ADDRESSES = {
   INFERENCE_ENCRYPT: CHAIN_PRECOMPILE_ADDRESSES.MODEL_ENCRYPTION,
   /**
    * @deprecated 0x0104 is the retired proof-verification address; the chain always rejects
-   * calls to it. Use INFERENCE_PROOF_VERIFY (0x0108).
+   * calls to it. TOK1B retires 0x0108 and 0x0130 too. STARK_VERIFY uses a different proof format.
    */
   INFERENCE_VERIFY: '0x0000000000000000000000000000000000000104',
 } as const;

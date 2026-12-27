@@ -154,7 +154,7 @@ async function readBlock0(source: GenesisSource, timeoutMs: number | undefined) 
   }
 }
 
-async function assertOneGenesis(source: GenesisSource, expected: string, timeoutMs: number | undefined): Promise<void> {
+async function readGenesis(source: GenesisSource, expected: string | null, timeoutMs: number | undefined): Promise<string> {
   let block: { hash?: string | null } | null;
   try {
     block = await readBlock0(source, timeoutMs);
@@ -171,7 +171,10 @@ async function assertOneGenesis(source: GenesisSource, expected: string, timeout
       expected,
     });
   }
-  if (actual !== expected) {
+  if (!HASH_RE.test(actual)) {
+    throw new WrongNetworkError('the RPC returned an invalid block 0 hash', { expected });
+  }
+  if (expected !== null && actual !== expected) {
     throw new WrongNetworkError(
       `the RPC is on another network: its block 0 is ${actual}, but this SDK's address book is for ` +
         `genesis ${expected}. Refusing to send or verify against contracts that do not exist there. ` +
@@ -179,6 +182,7 @@ async function assertOneGenesis(source: GenesisSource, expected: string, timeout
       { expected, actual },
     );
   }
+  return actual;
 }
 
 /**
@@ -194,14 +198,23 @@ export async function assertGenesis(
   expected: string = EXPECTED_GENESIS_HASH,
   options: AssertGenesisOptions = {},
 ): Promise<void> {
+  await commonGenesis(source, expected, options);
+}
+
+// An unpinned dev client still needs a unanimous, well-formed block zero for a write.
+async function commonGenesis(
+  source: GenesisSource,
+  expected: string | null,
+  options: AssertGenesisOptions,
+): Promise<string> {
   const endpoints = endpointsOf(source);
-  if (endpoints.length === 1) return assertOneGenesis(endpoints[0] as GenesisSource, expected, options.timeoutMs);
+  if (endpoints.length === 1) return readGenesis(endpoints[0] as GenesisSource, expected, options.timeoutMs);
   if (endpoints.length === 0) {
     throw new WrongNetworkError('no RPC endpoint to verify the network; refusing to use the vendored address book', {
       expected,
     });
   }
-  const results = await Promise.allSettled(endpoints.map((e) => assertOneGenesis(e, expected, options.timeoutMs)));
+  const results = await Promise.allSettled(endpoints.map((e) => readGenesis(e, expected, options.timeoutMs)));
   const bad = results.findIndex((r) => r.status === 'rejected');
   if (bad >= 0) {
     const reason = (results[bad] as PromiseRejectedResult).reason as WrongNetworkError;
@@ -209,5 +222,27 @@ export async function assertGenesis(
       ...(reason.details ?? { expected }),
       endpoint: bad,
     });
+  }
+  const first = (results[0] as PromiseFulfilledResult<string>).value;
+  if (!results.every((r) => r.status === 'fulfilled' && r.value === first)) {
+    throw new WrongNetworkError('RPC endpoints disagree about the block 0 hash');
+  }
+  return first;
+}
+
+/** Guard calls outside the two bootstrap targets allowed by TOK1B consensus. */
+export async function assertDirectWriteAllowed(
+  source: GenesisSource,
+  expected: string | null,
+  operation: string,
+  options: AssertGenesisOptions = {},
+): Promise<void> {
+  const genesisHash = await commonGenesis(source, expected, options);
+  if (genesisHash === EXPECTED_GENESIS_HASH) {
+    throw new NotOnThisNetworkError(
+      `${operation}: direct transactions of this kind are unavailable on TOK1B. ` +
+        'Use a supported PQAccount operation or the hosted inference gateway.',
+      { operation, genesisHash, bookKind: FEDERATION_CONTRACT.chain.bookKind },
+    );
   }
 }

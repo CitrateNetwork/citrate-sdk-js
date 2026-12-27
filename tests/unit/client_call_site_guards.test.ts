@@ -10,6 +10,7 @@
  * No network: `fetch` and `wallet.sendTransaction` are replaced with in-process
  * mocks and restored after each test.
  */
+import { devClient } from '../fixtures/devClient';
 import { ethers } from 'ethers';
 import { CitrateClient } from '../../src/client/CitrateClient';
 import { KeyManager } from '../../src/crypto/KeyManager';
@@ -67,7 +68,7 @@ describe('deployModel with a configured IPFS endpoint', () => {
       status: 200,
       json: async () => ({}),
     })) as unknown as typeof fetch;
-    const c = new CitrateClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, expectedGenesisHash: null, ipfsApiUrl: 'https://ipfs.example' });
+    const c = devClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, expectedGenesisHash: null, ipfsApiUrl: 'https://ipfs.example' });
     const send = captureSends(c, deployLogs());
 
     await expect(c.deployModel(new Uint8Array([1, 2, 3]), cfg)).rejects.toThrow(/no CID/);
@@ -80,7 +81,7 @@ describe('deployModel with a configured IPFS endpoint', () => {
       status: 200,
       json: async () => ({ Hash: '' }),
     })) as unknown as typeof fetch;
-    const c = new CitrateClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, expectedGenesisHash: null, ipfsApiUrl: 'https://ipfs.example' });
+    const c = devClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, expectedGenesisHash: null, ipfsApiUrl: 'https://ipfs.example' });
     const send = captureSends(c, deployLogs());
 
     await expect(c.deployModel(new Uint8Array([1, 2, 3]), cfg)).rejects.toThrow(/no CID/);
@@ -89,7 +90,7 @@ describe('deployModel with a configured IPFS endpoint', () => {
 
   test('a non-2xx add response fails the deploy before any transaction', async () => {
     globalThis.fetch = (async () => ({ ok: false, status: 502 })) as unknown as typeof fetch;
-    const c = new CitrateClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, expectedGenesisHash: null, ipfsApiUrl: 'https://ipfs.example' });
+    const c = devClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, expectedGenesisHash: null, ipfsApiUrl: 'https://ipfs.example' });
     const send = captureSends(c, deployLogs());
 
     await expect(c.deployModel(new Uint8Array([1, 2, 3]), cfg)).rejects.toThrow(/HTTP 502/);
@@ -103,7 +104,7 @@ describe('deployModel with a configured IPFS endpoint', () => {
       json: async () => ({ Hash: 'QmShouldNeverBeReached' }),
     }));
     globalThis.fetch = fetchSpy as unknown as typeof fetch;
-    const c = new CitrateClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, expectedGenesisHash: null, ipfsApiUrl: 'http://ipfs.remote.example' });
+    const c = devClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, expectedGenesisHash: null, ipfsApiUrl: 'http://ipfs.remote.example' });
     const send = captureSends(c, deployLogs());
 
     await expect(c.deployModel(new Uint8Array([1, 2, 3]), cfg)).rejects.toBeInstanceOf(InsecureTransportError);
@@ -118,7 +119,7 @@ describe('deployModel with a configured IPFS endpoint', () => {
       json: async () => ({ Hash: 'QmReturnedByTheEndpoint' }),
     }));
     globalThis.fetch = fetchSpy as unknown as typeof fetch;
-    const c = new CitrateClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, expectedGenesisHash: null, ipfsApiUrl: 'https://ipfs.example/' });
+    const c = devClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, expectedGenesisHash: null, ipfsApiUrl: 'https://ipfs.example/' });
     const send = captureSends(c, deployLogs());
 
     const deployment = await c.deployModel(new Uint8Array([1, 2, 3]), cfg);
@@ -151,7 +152,7 @@ describe('deployModel with a configured IPFS endpoint', () => {
         signal.addEventListener('abort', () => reject(signal.reason));
       });
     }) as unknown as typeof fetch;
-    const c = new CitrateClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, expectedGenesisHash: null, ipfsApiUrl: 'https://ipfs.example' });
+    const c = devClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, expectedGenesisHash: null, ipfsApiUrl: 'https://ipfs.example' });
     const send = captureSends(c, deployLogs());
 
     await expect(c.deployModel(new Uint8Array([1, 2, 3]), cfg)).rejects.toThrow(/transport layer/);
@@ -179,7 +180,7 @@ describe('batchInference with encryption requested', () => {
 
 describe('inference output decryption at the call site', () => {
   test('an output envelope carrying a raw key is refused, not returned as output', async () => {
-    const c = new CitrateClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, expectedGenesisHash: null });
+    const c = devClient({ rpcUrl: RPC_URL, privateKey: SENDER_KEY, expectedGenesisHash: null });
     const cm = new CryptoManager();
     const key = cm.generateRandomBytes(32);
     const enc = await cm.encryptAES(cm.stringToBytes(JSON.stringify({ result: 'injected' })), key);

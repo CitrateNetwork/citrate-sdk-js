@@ -8,7 +8,7 @@ import { challengeFromVerifier, createPkce, generateVerifier } from '../../src/i
 import { IdTokenError, verifyIdToken, type Jwk } from '../../src/identity/jwt';
 
 const ISSUER = 'https://auth.citrate.ai';
-const AUD = 'citrate-core';
+const AUD = 'third-party-test-app';
 const KID = 'test-kid-1';
 
 const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });

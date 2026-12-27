@@ -18,6 +18,7 @@ import { Interface } from 'ethers';
 import { CitrateError } from '../errors/CitrateError';
 import {
   assertGenesis,
+  assertDirectWriteAllowed,
   requireBookAddress,
   resolveExpectedGenesis,
   WrongNetworkError,
@@ -105,7 +106,7 @@ export interface ComputeRefundOptions {
   /**
    * Block-0 hash the runner's chain must report. Defaults to the vendored book's genesis
    * (`EXPECTED_GENESIS_HASH`) when any address comes from the book, and to no check when the
-   * caller supplies all three. `null` skips the check.
+   * caller supplies all three. `null` skips the read pin. Direct claims still check block 0.
    */
   expectedGenesisHash?: string | null;
 }
@@ -141,17 +142,18 @@ export class ComputeRefunds {
       options.expectedGenesisHash !== undefined || usesBook ? resolveExpectedGenesis(options.expectedGenesisHash) : null;
   }
 
+  private networkSource(): GenesisSource | null {
+    if (typeof this.runner.getBlock === 'function') return this.runner as GenesisSource;
+    const provider = this.runner.provider;
+    return provider && typeof provider.getBlock === 'function' ? provider : null;
+  }
+
   /** Check block 0 once (a failure is not cached) before any book address is used. */
   private verifyNetwork(): Promise<void> {
     const expected = this.expectedGenesis;
     if (expected === null) return Promise.resolve();
     if (!this.networkCheck) {
-      const source: GenesisSource | null =
-        typeof this.runner.getBlock === 'function'
-          ? (this.runner as GenesisSource)
-          : this.runner.provider && typeof this.runner.provider.getBlock === 'function'
-            ? this.runner.provider
-            : null;
+      const source = this.networkSource();
       this.networkCheck = (
         source
           ? assertGenesis(source, expected)
@@ -201,7 +203,9 @@ export class ComputeRefunds {
     nothing: () => NothingToClaimError,
   ): Promise<unknown> {
     const s = this.signer(name);
-    await this.verifyNetwork();
+    const source = this.networkSource();
+    if (!source) throw new WrongNetworkError('Direct claims require a signer with access to block 0');
+    await assertDirectWriteAllowed(source, this.expectedGenesis, name, { timeoutMs: 30_000 });
     if ((await owed(await s.getAddress())) === 0n) throw nothing();
     return s.sendTransaction({ to, data: ABI.encodeFunctionData(name, args) });
   }

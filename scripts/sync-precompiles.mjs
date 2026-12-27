@@ -3,9 +3,10 @@
  * Generate src/generated/precompiles.40204.ts (and the README precompile table) from citrate-chain.
  *
  * Sources (see scripts/lib/precompiles.cjs):
- *   <chain>/core/execution/src/precompiles/mod.rs   PURE_PRECOMPILE_ADDRESSES, AGENT_FORK_PRECOMPILE_ADDRESSES
+ *   <chain>/core/execution/src/precompiles/mod.rs   pure, agent, PQ and TOK1B retirement arrays
  *   <chain>/core/execution/src/agent_fork.rs        AGENT_PRECOMPILES_PINS
- *   <chain>/contracts/addresses/r1006/40204.json    `precompiles` block
+ *   <chain>/core/consensus/src/tok1b_cut.rs         chain id and genesis
+ *   <chain>/contracts/addresses/40204.json          `precompiles` block
  *
  *   npm run sync-precompiles -- [--chain <dir>]       # rewrite the generated file + README table
  *   npm run verify:precompiles -- [--chain <dir>]     # non-zero if either is out of date
@@ -49,6 +50,7 @@ try {
   table = lib.buildTable({
     modRs: read(lib.PATHS.modRs),
     agentForkRs: read(lib.PATHS.agentForkRs),
+    cutRs: read(lib.PATHS.cutRs),
     book: JSON.parse(read(lib.PATHS.book)),
   });
 } catch (err) {
@@ -66,13 +68,7 @@ try {
   process.exit(1);
 }
 
-const counts = ['hosted', 'pure', 'agent'].map((g) => `${g}=${table.entries.filter((e) => e.group === g).length}`).join(' ');
-if (table.source.agentForkChainPin === null) {
-  console.warn(
-    `[sync-precompiles] note: agent_fork.rs pins 40204 at None; using the release activation height ` +
-      `${table.source.agentForkActivationHeight} (active from genesis).`,
-  );
-}
+const counts = ['hosted', 'pure', 'agent', 'pq'].map((g) => `${g}=${table.entries.filter((e) => e.group === g).length}`).join(' ');
 
 if (CHECK) {
   const drift = [];

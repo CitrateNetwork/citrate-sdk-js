@@ -1,11 +1,10 @@
 /**
  * DEVX-S3 — precompile reconciliation report (test form).
  *
- * Documents where the legacy PRECOMPILE_ADDRESSES map agrees with the canonical artifact table
- * (PRECOMPILES) and where it does not. This is not a "fix" — precompile addresses are
- * consensus-level, so the actual correction is chain-team-gated. This test is the evidence.
+ * Compare the generated TOK1B table to the independently vendored federation artifact.
  */
-import { PRECOMPILES, PRECOMPILE_ADDRESSES } from '../../src/utils/constants';
+import { CHAIN_PRECOMPILES, CHAIN_PRECOMPILE_SOURCE, PRECOMPILES, PRECOMPILE_ADDRESSES } from '../../src/utils/constants';
+import { EXPECTED_GENESIS_HASH } from '../../src/utils/network';
 
 describe('precompile reconciliation vs the canonical artifact table', () => {
   it('legacy INFERENCE_* deploy/run/batch/metadata/benchmark/encrypt match the canonical table', () => {
@@ -18,13 +17,18 @@ describe('precompile reconciliation vs the canonical artifact table', () => {
   });
 
   it('DISCREPANCY: legacy INFERENCE_VERIFY (0x…0104) is NOT in the canonical table', () => {
-    // The canonical proof-verify precompile is InferenceProofVerify at 0x…0108.
     expect(PRECOMPILE_ADDRESSES.INFERENCE_VERIFY).toBe('0x0000000000000000000000000000000000000104');
     expect(Object.values(PRECOMPILES)).not.toContain(PRECOMPILE_ADDRESSES.INFERENCE_VERIFY);
-    // The TOK1B book's precompile block does not list the proof-verify precompile (0x…0108);
-    // the chain-generated table still carries it.
     expect(PRECOMPILES.InferenceProofVerify).toBeUndefined();
-    expect(PRECOMPILE_ADDRESSES.INFERENCE_PROOF_VERIFY).toBe('0x0000000000000000000000000000000000000108');
+    expect(PRECOMPILE_ADDRESSES).not.toHaveProperty('INFERENCE_PROOF_VERIFY');
+  });
+
+  it('the generated genesis and every book entry agree with the vendored federation contract', () => {
+    expect(CHAIN_PRECOMPILE_SOURCE.genesisHash).toBe(EXPECTED_GENESIS_HASH);
+    const inBook = CHAIN_PRECOMPILES.filter((entry) => entry.inBook);
+    expect(Object.fromEntries(inBook.map((entry) => [entry.name, entry.address]))).toEqual(PRECOMPILES);
+    expect(PRECOMPILE_ADDRESSES.MLDSA65_VERIFY).toBe(PRECOMPILES.Mldsa65Verify);
+    expect(PRECOMPILE_ADDRESSES.STARK_VERIFY).toBe(PRECOMPILES.StarkVerify);
   });
 
   it('DISCREPANCY: legacy 0x1000-range state precompiles are NOT enumerated in the canonical table', () => {

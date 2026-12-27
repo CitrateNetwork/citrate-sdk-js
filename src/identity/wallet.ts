@@ -95,6 +95,7 @@ export interface VerifyOnChainOptions extends PredictOptions {
 /**
  * Predict the counterfactual smart-wallet address for a userId. Pure + offline.
  * `address = keccak256(0xff || factory || keccak256(userId) || keccak256(initCode))[12..32]`.
+ * @deprecated Legacy wallet factories only. Use the TOK1B member account helpers.
  */
 export function predictWalletAddress(userId: string, opts: PredictOptions = {}): Hex {
   assertUserId(userId);
@@ -117,6 +118,7 @@ const FACTORY_ABI = ['function predictAddress(bytes32 userId) view returns (addr
  * The factory is the deployer, so its own `predictAddress` view is authoritative — this is
  * the check that would have caught the 2026-07-25 stale-authority bug. Returns the address
  * on match; throws if the chain disagrees with the local computation.
+ * @deprecated Legacy wallet factories only. Use the TOK1B member account helpers.
  */
 export async function verifyWalletAddressOnChain(
   userId: string,

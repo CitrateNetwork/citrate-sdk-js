@@ -4,7 +4,7 @@
  * Pure functions only — chain reads (nonce, deploy status) are taken
  * as inputs so the same builder runs in the browser (against
  * auth.citrate.ai + the bundler) and in tests (against pinned
- * vectors). The hash implementation is verified against the LIVE
+ * vectors). The hash implementation is verified against the legacy
  * EntryPoint v0.7 on chain 40204 (`getUserOpHash` via eth_call) in
  * `tests/unit/aa_userop.test.ts`.
  */
@@ -58,7 +58,7 @@ export function packGasFees(
 }
 
 /**
- * `paymasterAndData` for the CitratePaymaster:
+ * @deprecated Only the legacy CitratePaymaster takes a category byte.
  * `paymaster(20) ++ pmVerificationGasLimit(16) ++ pmPostOpGasLimit(16)
  *  ++ category(1)` — the category byte sits at offset 52, exactly
  * where the contract's `PMD_TAG_OFFSET` reads it.

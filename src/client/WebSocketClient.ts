@@ -3,12 +3,15 @@
  */
 
 import EventEmitter from 'eventemitter3';
-import { WebSocketEvent } from '../types/Client';
+import { enforceTransportSecurity } from '../utils/transport';
 import { InferenceResult } from '../types/Inference';
 import { CitrateError } from '../errors/CitrateError';
 
 export interface WebSocketClientConfig {
   url: string;
+  /** The node serves Ethereum subscriptions. Use legacy only for an explicit custom server. */
+  protocol?: 'ethereum' | 'legacy';
+  allowInsecureHttp?: boolean;
   reconnectAttempts?: number;
   reconnectInterval?: number;
   pingInterval?: number;
@@ -41,6 +44,7 @@ export class WebSocketClient extends EventEmitter {
   private config: Required<WebSocketClientConfig>;
   private reconnectAttempts = 0;
   private pingTimer?: number;
+  private reconnectTimer?: ReturnType<typeof setTimeout>;
   private isConnecting = false;
   private messageId = 0;
   private pendingRequests = new Map<string, {
@@ -52,8 +56,12 @@ export class WebSocketClient extends EventEmitter {
   constructor(config: WebSocketClientConfig) {
     super();
 
+    if (!/^wss?:\/\//i.test(config.url)) throw new CitrateError('Expected a ws:// or wss:// URL');
+    const allowInsecureHttp = config.allowInsecureHttp ?? false;
     this.config = {
-      url: config.url,
+      url: enforceTransportSecurity(config.url, { allowInsecureHttp }),
+      protocol: config.protocol ?? 'ethereum',
+      allowInsecureHttp,
       reconnectAttempts: config.reconnectAttempts ?? 5,
       reconnectInterval: config.reconnectInterval ?? 5000,
       pingInterval: config.pingInterval ?? 30000,
@@ -82,27 +90,42 @@ export class WebSocketClient extends EventEmitter {
       throw new CitrateError('Connection already in progress');
     }
 
+    clearTimeout(this.reconnectTimer);
     this.isConnecting = true;
 
     return new Promise((resolve, reject) => {
       try {
-        this.ws = new WebSocket(this.config.url);
+        const socket = new WebSocket(this.config.url);
+        this.ws = socket;
+        const deadline = setTimeout(() => {
+          if (this.ws !== socket || !this.isConnecting) return;
+          this.isConnecting = false;
+          reject(new CitrateError('Connection timeout'));
+          socket.close();
+        }, this.config.timeout);
 
-        this.ws.onopen = () => {
+        socket.onopen = () => {
+          clearTimeout(deadline);
+          if (this.ws !== socket) return;
           this.isConnecting = false;
           this.reconnectAttempts = 0;
-          this.startPing();
+          if (this.config.protocol === 'legacy') this.startPing();
           this.emit('connection', { type: 'connection', timestamp: Date.now() });
           resolve();
         };
 
-        this.ws.onmessage = (event) => {
-          this.handleMessage(event.data);
+        socket.onmessage = (event) => {
+          if (this.ws === socket) this.handleMessage(event.data);
         };
 
-        this.ws.onclose = (event) => {
+        socket.onclose = (event) => {
+          clearTimeout(deadline);
+          reject(new CitrateError('Connection closed'));
+          if (this.ws !== socket) return;
+          this.ws = null;
           this.isConnecting = false;
           this.stopPing();
+          this.rejectPending();
           this.emit('disconnection', {
             type: 'disconnection',
             data: { code: event.code, reason: event.reason },
@@ -114,7 +137,9 @@ export class WebSocketClient extends EventEmitter {
           }
         };
 
-        this.ws.onerror = (error) => {
+        socket.onerror = () => {
+          clearTimeout(deadline);
+          if (this.ws !== socket) return;
           this.isConnecting = false;
           const citrateError = new CitrateError('WebSocket error');
           this.emit('error', {
@@ -124,14 +149,6 @@ export class WebSocketClient extends EventEmitter {
           });
           reject(citrateError);
         };
-
-        // Timeout handling
-        setTimeout(() => {
-          if (this.isConnecting) {
-            this.isConnecting = false;
-            reject(new CitrateError('Connection timeout'));
-          }
-        }, this.config.timeout);
 
       } catch (error) {
         this.isConnecting = false;
@@ -146,13 +163,21 @@ export class WebSocketClient extends EventEmitter {
   disconnect(): void {
     this.stopPing();
 
-    if (this.ws) {
-      this.ws.close(1000, 'Client disconnect');
-      this.ws = null;
+    clearTimeout(this.reconnectTimer);
+    const socket = this.ws;
+    this.ws = null;
+    this.isConnecting = false;
+    this.rejectPending();
+    if (socket) {
+      // The onclose handler ignores detached sockets, including this deliberate close.
+      const data = { code: 1000, reason: 'Client disconnect' };
+      socket.close(data.code, data.reason);
+      this.emit('disconnection', { type: 'disconnection', data, timestamp: Date.now() });
     }
+  }
 
-    // Reject all pending requests
-    for (const [id, request] of this.pendingRequests) {
+  private rejectPending(): void {
+    for (const request of this.pendingRequests.values()) {
       clearTimeout(request.timeout);
       request.reject(new CitrateError('Connection closed'));
     }
@@ -163,7 +188,7 @@ export class WebSocketClient extends EventEmitter {
    * Check if connected
    */
   isConnected(): boolean {
-    return this.ws?.readyState === WebSocket.OPEN;
+    return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
   }
 
   /**
@@ -190,14 +215,52 @@ export class WebSocketClient extends EventEmitter {
 
       this.pendingRequests.set(id, { resolve, reject, timeout });
 
-      this.ws!.send(JSON.stringify(message));
+      try {
+        this.ws!.send(JSON.stringify(message));
+      } catch (error) {
+        clearTimeout(timeout);
+        this.pendingRequests.delete(id);
+        reject(error);
+      }
     });
   }
 
   /**
-   * Start streaming inference
+   * Data source: the node's EthSubscriptionServer. Only the heads and pending
+   * channels currently emit notifications. IDs expire when the socket closes.
    */
+  async subscribe(topic: 'newHeads' | 'newPendingTransactions'): Promise<string> {
+    if (this.config.protocol !== 'ethereum' || (topic !== 'newHeads' && topic !== 'newPendingTransactions')) {
+      throw new CitrateError('Choose newHeads or newPendingTransactions on the Ethereum socket', 'UNSUPPORTED_SUBSCRIPTION');
+    }
+    const id = await this.sendMessage<unknown>('eth_subscribe', [topic]);
+    if (typeof id !== 'string' || !/^0x[0-9a-f]+$/i.test(id)) {
+      throw new CitrateError('Invalid eth_subscribe ID', 'INVALID_RPC_RESPONSE');
+    }
+    return id;
+  }
+
+  async unsubscribe(id: string): Promise<boolean> {
+    if (this.config.protocol !== 'ethereum' || typeof id !== 'string' || !/^0x[0-9a-f]+$/i.test(id)) {
+      throw new CitrateError('Expected a hexadecimal Ethereum subscription ID', 'INVALID_ARGUMENT');
+    }
+    const removed = await this.sendMessage<unknown>('eth_unsubscribe', [id]);
+    if (typeof removed !== 'boolean') throw new CitrateError('Invalid eth_unsubscribe status', 'INVALID_RPC_RESPONSE');
+    return removed;
+  }
+
+  private requireLegacy(): void {
+    if (this.config.protocol !== 'legacy') {
+      throw new CitrateError(
+        'This method requires an explicit legacy server. Use subscribe() for chain events or the inference gateway for prompts.',
+        'UNSUPPORTED_SUBSCRIPTION',
+      );
+    }
+  }
+
+  /** @deprecated Custom servers only. Use the inference gateway with TOK1B. */
   async startStreamingInference(options: StreamingInferenceOptions): Promise<void> {
+    this.requireLegacy();
     if (!this.isConnected()) {
       throw new CitrateError('WebSocket not connected');
     }
@@ -253,24 +316,21 @@ export class WebSocketClient extends EventEmitter {
     }]);
   }
 
-  /**
-   * Subscribe to model events
-   */
+  /** @deprecated Custom servers only. Use subscribe() for TOK1B chain events. */
   async subscribeToModel(modelId: string): Promise<void> {
+    this.requireLegacy();
     await this.sendMessage('citrate_subscribeModel', [modelId]);
   }
 
-  /**
-   * Unsubscribe from model events
-   */
+  /** @deprecated Custom servers only. Use subscribe() for TOK1B chain events. */
   async unsubscribeFromModel(modelId: string): Promise<void> {
+    this.requireLegacy();
     await this.sendMessage('citrate_unsubscribeModel', [modelId]);
   }
 
-  /**
-   * Subscribe to marketplace events
-   */
+  /** @deprecated Custom servers only. Use subscribe() for TOK1B chain events. */
   async subscribeToMarketplace(): Promise<void> {
+    this.requireLegacy();
     await this.sendMessage('citrate_subscribeMarketplace', []);
   }
 
@@ -313,6 +373,14 @@ export class WebSocketClient extends EventEmitter {
    * Handle WebSocket notifications
    */
   private handleNotification(method: string, params: any): void {
+    if (method === 'eth_subscription') {
+      if (typeof params?.subscription !== 'string' || !/^0x[0-9a-f]+$/i.test(params.subscription) ||
+          !Object.prototype.hasOwnProperty.call(params, 'result')) {
+        throw new CitrateError('Invalid subscription notification', 'INVALID_RPC_RESPONSE');
+      }
+      this.emit('subscription', params);
+      return;
+    }
     switch (method) {
       case 'citrate_inferencePartial':
         this.emit('inferencePartial', params);
@@ -380,7 +448,7 @@ export class WebSocketClient extends EventEmitter {
   private scheduleReconnect(): void {
     this.reconnectAttempts++;
 
-    setTimeout(() => {
+    this.reconnectTimer = setTimeout(() => {
       if (this.reconnectAttempts <= this.config.reconnectAttempts) {
         this.connect().catch(() => {
           // Reconnection failed, will try again if attempts remain

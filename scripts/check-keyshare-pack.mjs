@@ -59,13 +59,14 @@ try {
   const MODEL = new TextEncoder().encode('proprietary-model-weights');
   const DEPLOYED_TOPIC = require('ethers').ethers.id('ModelDeployed(bytes32,address)');
 
-  // The packed client keeps its network guard: a chain double answers block 0 with the
-  // packed artifact's own genesis (EXPECTED_GENESIS_HASH), so the guard runs and passes.
+  // Exercise the default TOK1B refusal separately from the explicitly pinned
+  // development network on which direct deployment is available.
   // Port 1 is never a node, so nothing here can reach a real RPC.
   const GENESIS = sdk.EXPECTED_GENESIS_HASH;
   if (!/^0x[0-9a-f]{64}$/.test(String(GENESIS))) fail(`packed EXPECTED_GENESIS_HASH is not a 32-byte hash: ${GENESIS}`);
-  function capturingClient(genesis) {
-    const c = new CitrateClient({ rpcUrl: 'http://127.0.0.1:1', privateKey: OWNER });
+  const DEV_GENESIS = '0x' + 'ed'.repeat(32);
+  function capturingClient(genesis, expectedGenesisHash) {
+    const c = new CitrateClient({ rpcUrl: 'http://127.0.0.1:1', privateKey: OWNER, expectedGenesisHash });
     const seen = { block0Reads: 0, sent: [] };
     c.provider = {
       getBlock: async (tag) => {
@@ -83,7 +84,7 @@ try {
     };
     return { client: c, seen };
   }
-  const { client, seen } = capturingClient(GENESIS);
+  const { client, seen } = capturingClient(DEV_GENESIS, DEV_GENESIS);
   const captured = seen.sent;
   const base = {
     name: 'm', modelType: sdk.ModelType.ONNX, accessType: sdk.AccessType.PUBLIC, accessPrice: 0n, encrypted: true,
@@ -101,6 +102,12 @@ try {
     }
     if (!wrongNetwork) fail('the packed client did not refuse an RPC on another genesis');
     if (other.seen.sent.length !== 0) fail('a transaction was sent to an RPC on another genesis');
+  }
+
+  {
+    const tok1b = capturingClient(GENESIS);
+    const error = await tok1b.client.deployModel(MODEL, { ...base, encrypted: false }).catch(e => e);
+    if (error?.code !== 'NOT_ON_THIS_NETWORK' || tok1b.seen.sent.length) fail('direct deploy on TOK1B');
   }
 
   // 1. refusal without holders
