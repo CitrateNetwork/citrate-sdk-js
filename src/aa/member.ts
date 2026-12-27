@@ -17,7 +17,7 @@ import {
   verifyMessage,
 } from 'ethers';
 import { checkNetwork, quantity, record } from './memberRpc';
-import { fromChain, lookupUnavailable } from './memberReceipt';
+import { checkMinedLocation, fromChain, lookupUnavailable } from './memberReceipt';
 import { FEDERATION_CONTRACT } from '../generated/contract';
 import type { Address, Hex, PackedUserOperation } from './types';
 import { buildPackedUserOp, getUserOpHash, packUint128Pair, toRpcUserOperation } from './userop';
@@ -410,5 +410,6 @@ export async function memberReceipt(
   }
   if (raw === null) return range ? fromChain(expected, range) : null;
   const receipt = parseBundlerReceipt(raw, expected, Boolean(range));
+  if (range) checkMinedLocation(receipt.block, receipt.txHash, expected.userOpHash);
   return range ? { ...receipt, source: 'bundler' as const } : receipt;
 }

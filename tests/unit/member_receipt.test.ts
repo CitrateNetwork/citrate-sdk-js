@@ -426,3 +426,47 @@ test('contradictory optional bundler fields are errors, never recovery inputs', 
   }
   expect(f.calls).toEqual([]);
 });
+
+describe.each(['genesis', 'zero transaction hash', 'operation hash'] as const)(
+  'impossible mined location: %s',
+  (problem) => {
+    function impossible() {
+      const f = fixture();
+      if (problem === 'genesis') f.found.blockNumber = '0x00';
+      if (problem === 'zero transaction hash') f.found.transactionHash = ZeroHash as Hex;
+      if (problem === 'operation hash')
+        f.found.transactionHash = `0x${f.pending.userOpHash.slice(2).toUpperCase()}`;
+      f.receipt.blockNumber = f.found.blockNumber;
+      f.receipt.transactionHash = f.found.transactionHash;
+      return f;
+    }
+
+    test('rejects the bundler result without changing two-argument behavior or falling back', async () => {
+      const f = impossible();
+      const bundler = async () => f.raw;
+      await expect(memberReceipt(bundler, f.pending)).resolves.toMatchObject({
+        block: BigInt(f.receipt.blockNumber),
+        txHash: f.receipt.transactionHash,
+      });
+      await expect(f.lookup(bundler)).rejects.toThrow('Invalid mined member receipt');
+      expect(f.calls).toEqual([]);
+    });
+
+    test('rejects indexed location before requesting the transaction', async () => {
+      const f = impossible();
+      const chain = f.recovery.chain;
+      const rpc = jest.fn<ReturnType<MemberRpc>, Parameters<MemberRpc>>(async (method, params) => {
+        if (method === 'eth_getLogs') return f.indexed;
+        return chain(method, params);
+      });
+      await expect(
+        memberReceipt(async () => null, f.pending, { chain: rpc, fromBlock: 0n, toBlock: 42n }),
+      ).rejects.toThrow('Invalid mined member receipt');
+      expect(rpc.mock.calls.map(([method]) => method)).toEqual([
+        'eth_chainId',
+        'eth_getBlockByNumber',
+        'eth_getLogs',
+      ]);
+    });
+  },
+);

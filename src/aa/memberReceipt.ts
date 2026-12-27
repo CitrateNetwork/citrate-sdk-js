@@ -1,4 +1,4 @@
-import { Interface, dataSlice, getAddress, isHexString, toQuantity, zeroPadValue } from 'ethers';
+import { Interface, ZeroHash, dataSlice, getAddress, isHexString, toQuantity, zeroPadValue } from 'ethers';
 import { FEDERATION_CONTRACT } from '../generated/contract';
 import type { PendingTransfer, MemberReceiptRecovery } from './member';
 import { checkNetwork, quantity, record } from './memberRpc';
@@ -36,6 +36,13 @@ export function lookupUnavailable(error: unknown) {
       'UND_ERR_SOCKET',
     ].includes(transport)
   );
+}
+
+// A post-genesis operation must identify a separate enclosing transaction.
+export function checkMinedLocation(block: bigint, txHash: string, userOpHash: Hex) {
+  const tx = txHash.toLowerCase();
+  if (block === 0n || tx === ZeroHash || tx === userOpHash.toLowerCase())
+    throw new Error('Invalid mined member receipt');
 }
 
 function check(ok: unknown): asserts ok {
@@ -80,6 +87,7 @@ export async function fromChain(
   const txHash = hash(found.transactionHash);
   const blockHash = hash(found.blockHash);
   const block = quantity(found.blockNumber);
+  checkMinedLocation(block, txHash, expected.userOpHash);
   const position = quantity(found.transactionIndex);
   const logIndex = quantity(found.logIndex);
   check(block >= fromBlock && block <= toBlock);
