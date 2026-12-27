@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { IdentityClient, verifyIdToken } from '../../src/identity';
@@ -155,4 +155,34 @@ test('first-party audiences require a build pin and paired signature even when o
     expect(() => verifyIdToken(id_token, { issuer, audience, jwks: [rsa_jwk] })).toThrow(/signature/i);
   }
   expect(() => new IdentityClient({ ...config, pqPin: undefined })).toThrow(/pin/i);
+});
+
+(supportsDual ? test : test.skip)('first-party grants use the Core authorized-party rules', () => {
+  const rsa = generateKeyPairSync('rsa', { modulusLength: 3072 });
+  const pq = generateKeyPairSync('ml-dsa-65' as never);
+  const key = pq.publicKey.export({ format: 'jwk' }) as { pub?: string };
+  const b64 = (data: unknown) => Buffer.from(JSON.stringify(data)).toString('base64url');
+  const audience = claims.aud;
+  const rsaHead = b64({ alg: 'RS256', kid: 'rsa', typ: 'JWT' });
+  const pqHead = b64({ alg: 'ML-DSA-65', kid: 'pq', typ: 'JWT' });
+  function verify(aud: unknown, azp?: unknown) {
+    const payload = b64({ ...claims, aud, azp });
+    const input = `${rsaHead}.${payload}`;
+    const rsaSig = sign('RSA-SHA256', Buffer.from(input), rsa.privateKey).toString('base64url');
+    const pqSig = sign(null, Buffer.from(`${pqHead}.${payload}`), pq.privateKey).toString('base64url');
+    return verifyIdToken(`${input}.${rsaSig}`, {
+      issuer,
+      audience,
+      nonce: claims.nonce,
+      jwks: [{ ...rsa.publicKey.export({ format: 'jwk' }), kty: 'RSA', kid: 'rsa' }],
+      pqPin: `pq:${key.pub}`,
+      pqSignature: `${pqHead}.${pqSig}`,
+    });
+  }
+  expect(verify([audience]).sub).toBe(claims.sub);
+  expect(verify([audience, 'another'], audience).sub).toBe(claims.sub);
+  expect(() => verify([audience, 'another'])).toThrow(/azp/);
+  expect(() => verify([audience, 'another'], 'another')).toThrow(/azp/);
+  expect(() => verify(audience, 'another')).toThrow(/azp/);
+  expect(() => verify([audience, 1], audience)).toThrow(/aud/);
 });

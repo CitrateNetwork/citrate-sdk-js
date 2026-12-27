@@ -120,6 +120,16 @@ export function verifyIdToken(token: string, opts: VerifyIdTokenOptions): IdToke
   const aud = payload.aud;
   const audOk = Array.isArray(aud) ? aud.includes(opts.audience) : aud === opts.audience;
   if (!audOk) throw new IdTokenError('aud mismatch');
+  if (dual) {
+    // Same first-party claim policy as Core's OIDC client.
+    if (Array.isArray(aud) && !aud.every((value) => typeof value === 'string')) {
+      throw new IdTokenError('invalid aud');
+    }
+    const multi = Array.isArray(aud) && aud.length > 1;
+    if ((multi || 'azp' in payload) && payload['azp'] !== opts.audience) {
+      throw new IdTokenError('azp mismatch');
+    }
+  }
 
   const nowSec = Math.floor((opts.now ?? Date.now()) / 1000);
   const tol = opts.clockToleranceSec ?? 60;

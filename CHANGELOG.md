@@ -18,6 +18,9 @@ release may carry breaking changes when a security fix requires them.
 
 ### Changed
 
+- Request explicit consent when authorization includes `offline_access`. First-party
+  grants follow Core's authorized-party checks for both single and multiple audiences.
+
 - Breaking, pre-1.0: the vendored address book and the genesis check move from r1007 to the TOK1B
   network (live since 2026-12-11, chain id still 40204). `EXPECTED_GENESIS_HASH` is now
   `0xe369690404ecbcaeeeca7e9706ee0398e25c8d35e49c9752ff3fa94fdcdff82e`. The federation artifact is

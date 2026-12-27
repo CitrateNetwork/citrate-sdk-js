@@ -299,8 +299,10 @@ const user = await id.userInfo(tokens.accessToken);
 ```
 
 - **Sign-In with Ethereum:** `const { nonce } = await id.siweChallenge()` → `identity.buildSiweMessage({ address, nonce })` → have the wallet sign it → `id.siweVerify({ message, signature })`. The result is `{ kind: 'redirect', redirectTo }` inside an OIDC login (navigate there to finish) or `{ kind: 'token', idToken, claims }` when the authority allows the headless grant.
+- The default scopes include `offline_access`. The authorization URL requests consent so Identity can issue a refresh token. For a session without offline access, set `scopes` to the subset you need, such as `['openid', 'profile']`.
 - **Refresh:** `refresh(refreshToken, tokens.claims.sub)`. A refreshed ID token for a different `sub` is refused.
 - First-party clients require `pqPin` from trusted application configuration. Each pin is `kid:base64urlPublicKey`. During rotation supply two comma-separated pins. Keep `tokens.pqSignature` paired with its exact ID token after login and refresh. A missing pin for a known first-party audience, an empty pin or an invalid pair stops the flow.
+- For first-party tokens with multiple audiences, `azp` must identify the client. With a single audience, the same rule applies whenever `azp` is present.
 - For independent verification, pass `identity.verifyIdToken(token, { issuer, audience, jwks, nonce, pqPin, pqSignature })`. Ordinary third-party OIDC clients can omit both PQ fields for RS256.
 - With authorization, read the binding via `id.pqAccount(tokens.accessToken)` and faucet state via `id.starterSaltStatus(tokens.accessToken)`. Neither call changes account state.
 

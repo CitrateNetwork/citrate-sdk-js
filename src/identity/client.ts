@@ -195,11 +195,14 @@ export class IdentityClient {
   /** Build the /auth URL. Pure once PKCE is created; the verifier stays with the caller. */
   authorizeUrl(opts: { state: string; nonce: string; pkce?: Pkce; scopes?: string[] }): { url: string; pkce: Pkce } {
     const pkce = opts.pkce ?? createPkce();
+    const scopes = opts.scopes ?? this.scopes;
     const params = new URLSearchParams({
       client_id: this.config.clientId,
       redirect_uri: this.config.redirectUri,
       response_type: 'code',
-      scope: (opts.scopes ?? this.scopes).join(' '),
+      scope: scopes.join(' '),
+      // Identity requires explicit consent before issuing a refresh token.
+      ...(scopes.includes('offline_access') ? { prompt: 'consent' } : {}),
       state: opts.state,
       nonce: opts.nonce,
       code_challenge: pkce.challenge,

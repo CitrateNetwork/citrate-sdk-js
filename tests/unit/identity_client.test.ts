@@ -58,6 +58,18 @@ function makeFetch(userinfoBody: Record<string, unknown>): FetchLike {
 }
 
 describe('IdentityClient.authorizeUrl', () => {
+  it('requests explicit consent only when the effective scopes include offline_access', () => {
+    const config = { clientId: CLIENT_ID, redirectUri: 'https://client.example/auth', fetch: makeFetch({}) };
+    const client = new IdentityClient(config);
+    const online = new IdentityClient({ ...config, scopes: ['openid'] });
+    const params = { state: 'st', nonce: 'no' };
+    const prompt = ({ url }: { url: string }) => new URL(url).searchParams.get('prompt');
+    expect(prompt(client.authorizeUrl(params))).toBe('consent');
+    expect(prompt(client.authorizeUrl({ ...params, scopes: ['openid', 'profile'] }))).toBeNull();
+    expect(prompt(online.authorizeUrl(params))).toBeNull();
+    expect(prompt(online.authorizeUrl({ ...params, scopes: ['openid', 'offline_access'] }))).toBe('consent');
+  });
+
   it('builds a PKCE S256 authorize URL from the artifact scopes', () => {
     const client = new IdentityClient({ clientId: CLIENT_ID, redirectUri: 'http://127.0.0.1:8899/auth/callback', fetch: makeFetch({}) });
     const { url, pkce } = client.authorizeUrl({ state: 'st', nonce: 'no' });
