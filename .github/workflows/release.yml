@@ -30,6 +30,12 @@ jobs:
   publish-names-gate:
     runs-on: ubuntu-latest
     steps:
+      - name: Require a v* tag ref
+        run: |
+          if [ "$GITHUB_REF_TYPE" != "tag" ] || [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            echo "::error::Publishing requires a v* tag ref (got ref_type=$GITHUB_REF_TYPE ref=$GITHUB_REF)" >&2
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -50,6 +56,12 @@ jobs:
       # OIDC: npm trusted publishing + provenance attestation.
       id-token: write
     steps:
+      - name: Require a v* tag ref
+        run: |
+          if [ "$GITHUB_REF_TYPE" != "tag" ] || [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            echo "::error::Publishing requires a v* tag ref (got ref_type=$GITHUB_REF_TYPE ref=$GITHUB_REF)" >&2
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false

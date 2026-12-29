@@ -4,8 +4,12 @@ import { readFileSync } from 'node:fs';
 
 const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
 const shim = JSON.parse(readFileSync('compat/citrate-js/package.json', 'utf8'));
-const ref = process.env.GITHUB_REF;
-if (ref?.startsWith('refs/tags/') && ref !== 'refs/tags/v' + version) {
+const ref = process.env.GITHUB_REF ?? '';
+const refType = process.env.GITHUB_REF_TYPE;
+if ((refType && refType !== 'tag') || !ref.startsWith('refs/tags/v')) {
+  throw new Error('Publishing requires a v* tag ref (got ' + (ref || 'unset') + ')');
+}
+if (ref !== 'refs/tags/v' + version) {
   throw new Error('Release tag does not match the SDK version');
 }
 if (shim.version !== version || shim.dependencies?.['@citratelabs/sdk'] !== version) {
