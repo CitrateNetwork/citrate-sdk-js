@@ -222,15 +222,17 @@ describe('SDK and compatibility release channels', () => {
     ['0.6.0-beta.2', 'next'],
     ['0.6.0', 'latest'],
     ['0.6.0+build-2', 'latest'],
-  ])('%s selects %s for both a tag and a manual run', (version, tag) => {
-    expect(channel(version)).toBe('NPM_DIST_TAG=' + tag);
+  ])('%s selects %s for a matching version tag', (version, tag) => {
     expect(channel(version, 'refs/tags/v' + version)).toBe('NPM_DIST_TAG=' + tag);
   });
 
-  test('rejects an unrelated tag or a mismatched shim before publication', () => {
+  test('rejects branch refs, missing refs, unrelated tags, or mismatched shims before publication', () => {
+    expect(() => channel('0.6.0-rc.1', 'refs/heads/main')).toThrow();
+    expect(() => channel('0.6.0', 'refs/heads/release')).toThrow();
+    expect(() => channel('0.6.0', '')).toThrow();
     expect(() => channel('0.6.0-rc.1', 'refs/tags/v0.6.0')).toThrow();
-    expect(() => channel('0.6.0', undefined, '0.5.0')).toThrow();
-    expect(() => channel('0.6.0', undefined, undefined, '^0.6.0')).toThrow();
+    expect(() => channel('0.6.0', 'refs/tags/v0.6.0', '0.5.0')).toThrow();
+    expect(() => channel('0.6.0', 'refs/tags/v0.6.0', undefined, '^0.6.0')).toThrow();
   });
 
   test('both publish steps explicitly use the selected channel', () => {
@@ -243,5 +245,12 @@ describe('SDK and compatibility release channels', () => {
       expect(text.indexOf(line)).toBeGreaterThan(selectAt);
       expect(line).toContain('--tag "$NPM_DIST_TAG"');
     }
+  });
+
+  test('release workflow enforces a tag ref before publishing', () => {
+    const gate = jobs(release)['publish-names-gate'] ?? '';
+    const pub = jobs(release)['publish'] ?? '';
+    expect(gate).toMatch(/GITHUB_REF_TYPE.*tag|github\.ref_type\s*==\s*'tag'/);
+    expect(pub).toMatch(/GITHUB_REF_TYPE.*tag|github\.ref_type\s*==\s*'tag'/);
   });
 });
