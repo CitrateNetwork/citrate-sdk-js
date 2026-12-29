@@ -58,6 +58,17 @@ describe('supported Node floor', () => {
     expect(Math.min(...versions)).toBeGreaterThanOrEqual(floor);
   });
 
+  test('every CI setup-node version is at least Node 22 (tsup 9 floor)', () => {
+    const dir = join(root, '.github', 'workflows');
+    const versions: number[] = [];
+    for (const f of readdirSync(dir).filter((n) => /\.ya?ml$/.test(n))) {
+      const text = readFileSync(join(dir, f), 'utf8');
+      for (const m of text.matchAll(/node-version:\s*['"]?(\d+)/g)) versions.push(Number(m[1]));
+    }
+    expect(versions.length).toBeGreaterThan(0);
+    expect(Math.min(...versions)).toBeGreaterThanOrEqual(22);
+  });
+
   test('no runtime error message points users at a Node line without the global', () => {
     const src = readFileSync(join(root, 'src', 'crypto', 'CryptoManager.ts'), 'utf8');
     expect(src).not.toMatch(/Node(?:\.js)? (?:>= ?)?1[0-8](?:\.\d+)?\+?\b/);
